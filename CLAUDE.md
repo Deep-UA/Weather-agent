@@ -1,4 +1,10 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
 # WeatherAgent
+
+A public portfolio project showing how to test an LLM agent: PydanticAI on Claude Haiku 5.5 with Open-Meteo data. Phases 0 and 1 are done and phase 2 (the agent) is next, so `weather_agent` holds only `model.py` and `weather_api` is empty. Check `research/plan.md` before building a phase; its locked decisions and "Changes during the build" section apply.
 
 ## Layout
 
@@ -11,7 +17,23 @@
 - Install: `uv sync`
 - PR-tier checks (what CI runs): `uv run ruff format --check . && uv run ruff check . && uv run mypy && uv run pytest` (the default `-m` already excludes `llm`, `live` and `smoke`)
 - Live Open-Meteo checks, by hand: `uv run pytest -m live`
+- One test: `uv run pytest tests/unit/weather_core/test_cache.py -k <name>`. Tests in `live`, `llm` or `smoke` stay deselected by the default `-m` even when named by path, so add `-m live` for those.
 - Run the tools without the agent: `uv run weather search|forecast|place ...` (see README); `--json` prints exactly what the agent's tool returns
+
+## Architecture
+
+- **Dependency direction:** `weather_api` → `weather_agent` → `weather_core`. `weather_core` never imports an LLM library.
+- **Provider stack:** `tools.py` functions take a `WeatherProvider` (a Protocol in `provider.py`). `OpenMeteoProvider` implements it, and `CachedWeatherProvider` wraps any provider to add TTLs and stale-on-error for 429s and outages (stale forecasts get `stale=True`). The CLI uses the bare provider, so nothing wires in the cache yet; the agent and service need to.
+- **Cache storage:** entries are JSON strings behind `CacheStore`, so the planned DynamoDB store can replace `InMemoryCacheStore`.
+- **Date routing:** `OpenMeteoProvider` picks the forecast or archive API from the requested dates and the injected clock. A range crossing the boundary is an error, not a merge. Archive days have no precipitation probability.
+- **Ambiguity:** `summarize_candidates` in `tools.py` decides by code whether a place name is ambiguous, using population ratio. The `note` it returns is guidance for the agent.
+
+## Testing conventions
+
+- Warnings fail the suite (`filterwarnings = ["error"]`), and markers are strict.
+- Async tests use `pytest.mark.anyio`. Set markers with a module-level `pytestmark`, e.g. `[pytest.mark.unit, pytest.mark.anyio]`.
+- Everything under `tests/unit/weather_core/` is frozen to `FIXTURE_DAY` by an autouse fixture, because forecast/archive routing depends on today and the captured fixtures must keep matching.
+- `OpenMeteoProvider` takes `clock` and `sleep` as arguments; use the `no_sleep` fixture to test retries without waiting.
 
 ## Rules
 
