@@ -4,12 +4,12 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 # WeatherAgent
 
-A public portfolio project showing how to test an LLM agent: PydanticAI on Claude Haiku 5.5 with Open-Meteo data. Phases 0 and 1 are done and phase 2 (the agent) is next, so `weather_agent` holds only `model.py` and `weather_api` is empty. Check `research/plan.md` before building a phase; its locked decisions and "Changes during the build" section apply.
+A public portfolio project for learning to test an LLM agent: PydanticAI with Open-Meteo data. Phases 0 and 1 are done, so `weather_agent` holds only `model.py` and `weather_api` is empty. Phase 2 (the agent) is next and was reshaped: the agent runs on swappable local open-weight models through Ollama (`qwen3:4b`, `granite4.2:8b`, `gemma4:26b`), with Claude Haiku 5.5 as a baseline. Code graders and an LLM judge compare the models, and Langfuse traces the runs. Which model goes to production is decided at the end of phase 2. Check `research/plan.md` before building a phase; its locked decisions and "Changes during the build" section apply, and the latter overrides earlier decisions.
 
 ## Layout
 
 - `research/`: notes, API comparisons and design research for the agent. Put research write-ups here as Markdown, not in the project root. `research/plan.md` holds the locked v1 decisions and build phases.
-- `src/weather_core/`: weather clients and models, no LLM code. `src/weather_agent/`: the PydanticAI agent (`model.py` is the only place the model and its settings are defined). `src/weather_api/`: the FastAPI service.
+- `src/weather_core/`: weather clients and models, no LLM code. `src/weather_agent/`: the PydanticAI agent (`model.py` is the only place models and their settings are defined; phase 2 turns it into named profiles selected by `WEATHER_MODEL`, e.g. `ollama:qwen3:4b`). `src/weather_api/`: the FastAPI service.
 - `tests/{unit,security,...}/`: one folder per test layer; mark each test with its layer.
 
 ## Commands
@@ -37,7 +37,7 @@ A public portfolio project showing how to test an LLM agent: PydanticAI on Claud
 
 ## Rules
 
-- Never send `temperature`, `top_p` or `top_k` to Claude; `tests/security/test_model_request.py` guards this.
+- Never send `temperature`, `top_p` or `top_k` to Claude; `tests/security/test_model_request.py` guards this. The rule covers Anthropic models only: local model profiles set temperature and seed explicitly, because Ollama's defaults differ per model.
 - The whole HTTP stack is `httpx2`, not `httpx`, so respx can't see it. Mock HTTP with the `mock_http` fixture (`tests/support/mock_http.py`) and pass its `client()` in: `build_model(http_client=...)`, `OpenMeteoProvider(client)`. Fixtures under `tests/fixtures/` are real captured responses; see their README.
 - `weather_core` raises only `WeatherError` subclasses, each with a message the agent can act on. Retry only timeouts, connection errors and 5xx; never retry a 429.
 - This folder is in iCloud-synced `~/Documents`. The virtualenv lives in `.venv.nosync/` (iCloud skips `*.nosync`) with `.venv` as a symlink; never recreate a plain `.venv` directory here.
