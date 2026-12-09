@@ -11,6 +11,7 @@ A public portfolio project for learning to test an LLM agent: PydanticAI with Op
 - `research/`: notes, API comparisons and design research for the agent. Put research write-ups here as Markdown, not in the project root. `research/plan.md` holds the locked v1 decisions and build phases.
 - `src/weather_core/`: weather clients and models, no LLM code. `src/weather_agent/`: the PydanticAI agent (`model.py` is the only place models and their settings are defined; phase 2 turns it into named profiles selected by `WEATHER_MODEL`, e.g. `ollama:qwen3:4b`). `src/weather_api/`: the FastAPI service.
 - `tests/{unit,security,...}/`: one folder per test layer; mark each test with its layer.
+- `evals/`: evaluation of the agent with Pydantic Evals. `world.py` is the frozen world (fixed clock, fixed places, deterministic forecasts), `golden.py` the golden cases, `graders.py` the code graders, `harness.py` the Dataset wiring. Nothing there calls a real weather API; `tests/unit/evals/` proves the graders with scripted agents, so run them before trusting a grader.
 
 ## Commands
 

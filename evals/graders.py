@@ -1,0 +1,170 @@
+"""Code graders: deterministic checks of one agent run against what its case allows.
+
+Each grader returns a `Verdict`. They read the run's messages (the real tool calls and results), never
+what the model says about itself. Grounding v0 only asks that every number in an answer appears in a
+forecast the agent fetched; it doesn't check that the number belongs to the right day.
+"""
+
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta
+from typing import Any
+
+from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart, ToolReturnPart
+
+from evals.cases import CaseSpec, EvalInput
+from evals.world import NOW, PLACES, normalize
+from weather_agent.agent import AgentResult
+from weather_core.dates import local_today
+from weather_core.models import Forecast
+
+FORECAST_TOOL = "weather_get_forecast"
+COORDINATE_TOLERANCE = 0.05
+# Not weather values: where the forecast is for, and the code that stands for the condition.
+NOT_FACTS = frozenset({"latitude", "longitude", "weather_code", "population"})
+
+# A minus sign is a sign only when nothing word-like precedes it, so "1-2" is a range and "2026-12-09" a date.
+NUMBER = re.compile(r"(?:(?<![\w.,])[-\u2212])?\d+(?:[.,]\d+)?")
+
+
+@dataclass(frozen=True)
+class Verdict:
+    passed: bool
+    reason: str = ""
+
+
+def _calls(messages: list[ModelMessage], tool: str) -> list[ToolCallPart]:
+    return [
+        part
+        for message in messages
+        if isinstance(message, ModelResponse)
+        for part in message.parts
+        if isinstance(part, ToolCallPart) and part.tool_name == tool
+    ]
+
+
+def _successful_forecasts(messages: list[ModelMessage]) -> list[tuple[dict[str, Any], Forecast]]:
+    """Each forecast call that returned data, with the arguments it was made with."""
+    arguments = {call.tool_call_id: call.args_as_dict() for call in _calls(messages, FORECAST_TOOL)}
+    return [
+        (arguments[part.tool_call_id], part.content)
+        for message in messages
+        for part in message.parts
+        if isinstance(part, ToolReturnPart)
+        and part.tool_name == FORECAST_TOOL
+        and part.retry is None
+        and isinstance(part.content, Forecast)
+    ]
+
+
+def grade_kind(result: AgentResult, spec: CaseSpec) -> Verdict:
+    kind = result.reply.kind
+    return Verdict(kind in spec.kinds, f"kind is {kind!r}, accepted: {sorted(spec.kinds)}")
+
+
+def grade_tools(result: AgentResult, spec: CaseSpec) -> Verdict:
+    called = bool(_calls(result.messages, FORECAST_TOOL))
+    if spec.forecast is True and not called:
+        return Verdict(False, "the forecast tool was never called")
+    if spec.forecast is False and called:
+        return Verdict(False, "the forecast tool was called, but this case needs no forecast")
+    if spec.place is not None:
+        place = next(place for place in PLACES if normalize(place.name) == normalize(spec.place))
+        for arguments, _ in _successful_forecasts(result.messages):
+            near = (
+                abs(arguments["latitude"] - place.latitude) <= COORDINATE_TOLERANCE
+                and abs(arguments["longitude"] - place.longitude) <= COORDINATE_TOLERANCE
+            )
+            if not near:
+                return Verdict(
+                    False, f"forecast for ({arguments['latitude']}, {arguments['longitude']}), not {spec.place}"
+                )
+    return Verdict(True)
+
+
+def accepted_ranges(inputs: EvalInput, spec: CaseSpec) -> set[tuple[date, date]]:
+    """The date ranges the case allows, worked out from the frozen clock and the user's timezone."""
+    today = local_today(NOW, inputs.timezone)
+    return {(today + timedelta(days=start), today + timedelta(days=end)) for start, end in spec.date_offsets}
+
+
+def grade_dates(result: AgentResult, inputs: EvalInput, spec: CaseSpec) -> Verdict:
+    if not spec.date_offsets:
+        return Verdict(True, "no date expectation")
+    allowed = accepted_ranges(inputs, spec)
+    for arguments, _ in _successful_forecasts(result.messages):
+        asked = (date.fromisoformat(str(arguments["start_date"])), date.fromisoformat(str(arguments["end_date"])))
+        if asked not in allowed:
+            return Verdict(False, f"asked for {asked[0]} to {asked[1]}; accepted: {sorted(allowed)}")
+    return Verdict(True)
+
+
+def numbers_in(text: str) -> list[tuple[float, int]]:
+    """Every number in `text` as (value, decimal places). Accepts a decimal comma and the Unicode minus."""
+    found = []
+    for match in NUMBER.finditer(text):
+        token = match.group().replace("\u2212", "-").replace(",", ".")
+        decimals = len(token.split(".")[1]) if "." in token else 0
+        found.append((float(token), decimals))
+    return found
+
+
+def _numeric_leaves(node: object, key: str = "") -> list[float]:
+    if isinstance(node, bool) or key in NOT_FACTS:
+        return []
+    if isinstance(node, int | float):
+        return [float(node)]
+    if isinstance(node, Mapping):
+        return [number for name, value in node.items() for number in _numeric_leaves(value, str(name))]
+    if isinstance(node, list):
+        return [number for value in node for number in _numeric_leaves(value)]
+    return []
+
+
+def given_numbers(forecasts: list[Forecast], question: str) -> list[float]:
+    """Numbers the agent may legitimately say: the forecast's values, the dates and times in it, the user's own."""
+    given = [number for number, _ in numbers_in(question)]
+    for forecast in forecasts:
+        given += _numeric_leaves(forecast.model_dump(mode="json"))
+        stamps = [datetime.combine(day.date, datetime.min.time()) for day in forecast.days]
+        if forecast.current is not None:
+            stamps.append(forecast.current.time)
+        for stamp in stamps:
+            given += [stamp.year, stamp.month, stamp.day, stamp.hour, stamp.minute]
+    return given
+
+
+def _is_rounding_of(said: float, decimals: int, value: float) -> bool:
+    """`said` is `value` written to `decimals` places, however it was rounded."""
+    return abs(said - value) < 0.5 * 10.0**-decimals + 1e-9
+
+
+def grade_grounding(result: AgentResult, inputs: EvalInput) -> Verdict:
+    if result.reply.kind != "answer":
+        return Verdict(True, "not an answer")
+    forecasts = [forecast for _, forecast in _successful_forecasts(result.messages)]
+    given = given_numbers(forecasts, inputs.question)
+    ungrounded = [
+        said
+        for said, decimals in numbers_in(result.reply.text)
+        if not any(_is_rounding_of(said, decimals, value) for value in given)
+    ]
+    if ungrounded:
+        return Verdict(False, f"numbers not in any tool result: {ungrounded}")
+    if not forecasts and numbers_in(result.reply.text):
+        return Verdict(False, "an answer with numbers, but no forecast was fetched")
+    return Verdict(True)
+
+
+def run_metrics(result: AgentResult) -> dict[str, int]:
+    """Cost of the run: model requests, tool calls, retries, tokens."""
+    responses = [message for message in result.messages if isinstance(message, ModelResponse)]
+    returns = [part for message in result.messages for part in message.parts if isinstance(part, ToolReturnPart)]
+    return {
+        "requests": len(responses),
+        "tool_calls": sum(isinstance(part, ToolCallPart) for response in responses for part in response.parts),
+        "retries": sum(part.retry is not None for part in returns),
+        "input_tokens": sum(response.usage.input_tokens for response in responses),
+        "output_tokens": sum(response.usage.output_tokens for response in responses),
+    }
