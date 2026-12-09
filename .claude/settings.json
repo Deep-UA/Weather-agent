@@ -1,13 +1,31 @@
 {
+  "permissions": {
+    "allow": [
+      "Bash(uv run ruff format --check .)",
+      "Bash(uv run ruff check .)",
+      "Bash(uv run mypy)",
+      "Bash(uv run pytest)",
+      "Bash(uv run pytest *)"
+    ]
+  },
+  "enabledPlugins": {
+    "grill-me@claude-code-skills": true,
+    "frontend-design@claude-plugins-official": true,
+    "playwright@claude-plugins-official": true,
+    "pydantic-ai@claude-plugins-official": true
+  },
   "extraKnownMarketplaces": {
     "claude-code-skills": {
       "source": {
         "source": "github",
         "repo": "alirezarezvani/claude-skills"
       }
+    },
+    "claude-plugins-official": {
+      "source": {
+        "source": "github",
+        "repo": "anthropics/claude-plugins-official"
+      }
     }
-  },
-  "enabledPlugins": {
-    "grill-me@claude-code-skills": true
   }
 }

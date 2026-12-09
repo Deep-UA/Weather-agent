@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Weather agent</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='22' cy='36' r='14' fill='%238aa8cc'/%3E%3Ccircle cx='36' cy='28' r='18' fill='%238aa8cc'/%3E%3Ccircle cx='48' cy='38' r='12' fill='%238aa8cc'/%3E%3C/svg%3E" />
+    <link rel="stylesheet" href="app.css" />
+  </head>
+  <body>
+    <main class="app" data-testid="app">
+      <header class="hero">
+        <div class="avatar" data-testid="avatar" data-avatar-state="idle" role="img" aria-label="Cloud assistant, idle">
+          <!-- Placeholder drawn in SVG; the state classes below are what raster art would replace. -->
+          <svg viewBox="0 0 240 220" focusable="false" aria-hidden="true">
+            <defs>
+              <g id="cloud-shape">
+                <circle cx="78" cy="120" r="42" />
+                <circle cx="120" cy="94" r="54" />
+                <circle cx="164" cy="122" r="40" />
+                <rect x="62" y="120" width="118" height="48" rx="24" />
+              </g>
+            </defs>
+            <g class="av-sun">
+              <circle cx="198" cy="42" r="17" />
+              <g class="av-rays">
+                <path d="M198 12v8M198 64v8M168 42h8M220 42h8M177 21l6 6M213 57l6 6M219 21l-6 6M183 57l-6 6" />
+              </g>
+            </g>
+            <ellipse class="av-shadow" cx="120" cy="206" rx="62" ry="7" />
+            <g class="av-body">
+              <use href="#cloud-shape" class="av-cloud-edge" />
+              <use href="#cloud-shape" class="av-cloud-fill" />
+              <g class="av-face">
+                <g class="av-eyes">
+                  <ellipse class="av-eye" cx="100" cy="114" rx="9" ry="11" />
+                  <ellipse class="av-eye" cx="140" cy="114" rx="9" ry="11" />
+                  <circle class="av-pupil" cx="102" cy="116" r="4" />
+                  <circle class="av-pupil" cx="142" cy="116" r="4" />
+                </g>
+                <g class="av-glasses">
+                  <rect x="84" y="99" width="32" height="26" rx="9" />
+                  <rect x="124" y="99" width="32" height="26" rx="9" />
+                  <path d="M116 111h8" />
+                </g>
+                <path class="av-mouth av-mouth-smile" d="M101 142q19 18 38 0" />
+                <path class="av-mouth av-mouth-flat" d="M105 148h30" />
+                <path class="av-mouth av-mouth-frown" d="M103 152q17-16 34 0" />
+                <ellipse class="av-mouth av-mouth-open" cx="120" cy="148" rx="8" ry="6" />
+              </g>
+            </g>
+            <g class="av-badge av-badge-thinking">
+              <circle cx="172" cy="46" r="8" />
+              <circle cx="198" cy="46" r="8" />
+              <circle cx="224" cy="46" r="8" />
+            </g>
+            <g class="av-badge av-badge-clarify">
+              <circle cx="198" cy="46" r="20" />
+              <path d="M190 40q0-10 9-10t9 9q0 6-9 10v4M199 62v2" />
+            </g>
+            <g class="av-badge av-badge-stop">
+              <circle cx="198" cy="46" r="20" />
+              <path d="M188 46h20" />
+            </g>
+            <g class="av-badge av-badge-limit">
+              <circle cx="198" cy="46" r="20" />
+              <path d="M198 33v14l9 6" />
+            </g>
+            <g class="av-badge av-badge-error">
+              <circle cx="198" cy="46" r="20" />
+              <path d="M202 32l-12 17h9l-3 13 13-18h-9z" />
+            </g>
+          </svg>
+        </div>
+        <h1>Weather agent</h1>
+        <p class="status" data-testid="status" aria-live="polite">Ask me about the weather.</p>
+      </header>
+
+      <section class="chat" data-testid="chat" data-status="idle" aria-label="Conversation">
+        <ol class="messages" data-testid="messages"></ol>
+      </section>
+
+      <form class="composer" data-testid="composer" autocomplete="off">
+        <div class="quick" role="group" aria-label="Quick questions">
+          <button type="button" class="chip" data-testid="quick-now" data-when="now">Now</button>
+          <button type="button" class="chip" data-testid="quick-tomorrow" data-when="tomorrow">Tomorrow</button>
+          <button type="button" class="chip" data-testid="quick-weekend" data-when="weekend">Weekend</button>
+          <button type="button" class="chip" data-testid="quick-week" data-when="week">Week</button>
+        </div>
+        <div class="field">
+          <label for="place">Place</label>
+          <input id="place" data-testid="place" type="text" maxlength="80" placeholder="e.g. Puławy" />
+        </div>
+        <div class="field">
+          <label for="question">Question</label>
+          <input id="question" data-testid="input" type="text" maxlength="500" placeholder="Ask about the weather" />
+        </div>
+        <div class="actions">
+          <button type="submit" class="primary" data-testid="send">Send</button>
+          <button type="button" class="secondary" data-testid="stop" hidden>Stop</button>
+          <button type="button" class="secondary" data-testid="new-chat">New chat</button>
+        </div>
+      </form>
+
+      <footer class="attribution" data-testid="attribution">
+        <a href="https://open-meteo.com/">Weather data by Open-Meteo.com</a> ·
+        <a href="https://www.geonames.org/">Location data based on GeoNames</a>
+      </footer>
+    </main>
+    <script type="module" src="app.js"></script>
+  </body>
+</html>

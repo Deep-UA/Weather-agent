@@ -9,8 +9,9 @@ A public portfolio project for learning to test an LLM agent: PydanticAI with Op
 ## Layout
 
 - `research/`: notes, API comparisons and design research for the agent. Put research write-ups here as Markdown, not in the project root. `research/plan.md` holds the locked v1 decisions and build phases.
-- `src/weather_core/`: weather clients and models, no LLM code. `src/weather_agent/`: the PydanticAI agent (`model.py` is the only place models and their settings are defined; phase 2 turns it into named profiles selected by `WEATHER_MODEL`, e.g. `ollama:qwen3:4b`). `src/weather_api/`: the FastAPI service.
+- `src/weather_core/`: weather clients and models, no LLM code. `src/weather_agent/`: the PydanticAI agent (`model.py` is the only place models and their settings are defined; phase 2 turns it into named profiles selected by `WEATHER_MODEL`, e.g. `ollama:qwen3:4b`; the default is `ollama:granite4.2:8b`). `src/weather_api/`: the FastAPI service.
 - `tests/{unit,security,...}/`: one folder per test layer; mark each test with its layer.
+- `src/weather_api/static/`: the chat page (phase 3b), plain HTML, CSS and ES modules with no build step. `app.js` runs it, `sse.js` parses the event stream, `fake-stream.js` replays recorded events (the page uses `/chat/stream` by default; `?source=fake` replays them, as the UI tests do). The avatar is an SVG whose look follows `data-avatar-state` (`idle`, `thinking`, or the reply `kind`). Answers are written with `textContent` only; a test fails if that changes.
 - `evals/`: evaluation of the agent with Pydantic Evals. `world.py` is the frozen world (fixed clock, fixed places, deterministic forecasts), `golden.py` the golden cases, `graders.py` the code graders, `harness.py` the Dataset wiring. Nothing there calls a real weather API; `tests/unit/evals/` proves the graders with scripted agents, so run them before trusting a grader.
 
 ## Commands
@@ -18,6 +19,7 @@ A public portfolio project for learning to test an LLM agent: PydanticAI with Op
 - Install: `uv sync`
 - PR-tier checks (what CI runs): `uv run ruff format --check . && uv run ruff check . && uv run mypy && uv run pytest` (the default `-m` already excludes `llm`, `live` and `smoke`)
 - Live Open-Meteo checks, by hand: `uv run pytest -m live`
+- Browser tests (`tests/ui/`, marker `ui`, part of the default run) need Chromium once: `uv run playwright install chromium`. See the page on the fake stream: `python3 -m http.server -d src/weather_api/static 8000`, then open `http://localhost:8000/?source=fake`.
 - Ask the agent one question: `uv run weather-agent --model ollama:gemma4:26b --tz Europe/Warsaw --trace "..."`. Local models need the `weather-*` Ollama tags built first from `ollama/*.Modelfile` (see `ollama/README.md`); profiles live in `src/weather_agent/model.py`.
 - One test: `uv run pytest tests/unit/weather_core/test_cache.py -k <name>`. Tests in `live`, `llm` or `smoke` stay deselected by the default `-m` even when named by path, so add `-m live` for those.
 - Run the tools without the agent: `uv run weather search|forecast|place ...` (see README); `--json` prints exactly what the agent's tool returns
@@ -25,7 +27,7 @@ A public portfolio project for learning to test an LLM agent: PydanticAI with Op
 ## Architecture
 
 - **Dependency direction:** `weather_api` → `weather_agent` → `weather_core`. `weather_core` never imports an LLM library.
-- **Provider stack:** `tools.py` functions take a `WeatherProvider` (a Protocol in `provider.py`). `OpenMeteoProvider` implements it, and `CachedWeatherProvider` wraps any provider to add TTLs and stale-on-error for 429s and outages (stale forecasts get `stale=True`). The CLI uses the bare provider, so nothing wires in the cache yet; the agent and service need to.
+- **Provider stack:** `tools.py` functions take a `WeatherProvider` (a Protocol in `provider.py`). `OpenMeteoProvider` implements it, and `CachedWeatherProvider` wraps any provider to add TTLs and stale-on-error for 429s and outages (stale forecasts get `stale=True`). The CLI and the service both wrap `OpenMeteoProvider` in it.
 - **Cache storage:** entries are JSON strings behind `CacheStore`, so the planned DynamoDB store can replace `InMemoryCacheStore`.
 - **Date routing:** `OpenMeteoProvider` picks the forecast or archive API from the requested dates and the injected clock. A range crossing the boundary is an error, not a merge. Archive days have no precipitation probability.
 - **Ambiguity:** `summarize_candidates` in `tools.py` decides by code whether a place name is ambiguous, using population ratio. The `note` it returns is guidance for the agent.
@@ -51,6 +53,8 @@ A public portfolio project for learning to test an LLM agent: PydanticAI with Op
 Project-scoped (checked in under `.claude/`):
 - `skill-creator`: copied to `.claude/skills/skill-creator/`. Use it to write project skills (e.g. calling the weather API).
 - `grill-me`: plugin enabled in `.claude/settings.json` from the `claude-code-skills` marketplace.
+
+For phase 3b (frontend), planned in `research/plan.md`: the `frontend-design` and `playwright` plugins, and the read-only `ui-reviewer` subagent in `.claude/agents/` (screenshots each avatar state on phone and desktop).
 
 Built into Claude Code (no setup needed):
 - `/claude-api`: Claude API / Agent SDK reference. Read it before writing agent code.

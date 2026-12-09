@@ -26,6 +26,8 @@ jobs:
           enable-cache: true
       - name: Install locked dependencies
         run: uv sync --locked
+      - name: Install the browser for the UI tests
+        run: uv run playwright install --with-deps chromium
       - name: Format
         run: uv run ruff format --check .
       - name: Lint

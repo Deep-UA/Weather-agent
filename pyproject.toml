@@ -7,8 +7,10 @@ authors = [
 ]
 requires-python = ">=3.13,<3.14"
 dependencies = [
+    "fastapi>=0.166.0",
     "pydantic-ai-slim[anthropic,openai]>=2.64,<3",
     "tzdata>=2025.2",
+    "uvicorn>=0.30",
 ]
 
 [project.scripts]
@@ -24,7 +26,9 @@ module-name = ["weather_core", "weather_agent", "weather_api"]
 
 [dependency-groups]
 dev = [
+    "axe-playwright-python>=0.1.10",
     "mypy>=2.4,<3",
+    "playwright>=1.65.3",
     "pydantic-evals==2.64.0",
     "pytest>=9.2,<10",
     "pytest-recording>=0.14,<0.15",
@@ -67,3 +71,7 @@ strict = true
 files = ["src", "tests", "evals"]
 mypy_path = ["src", "."]
 explicit_package_bases = true
+
+[[tool.mypy.overrides]]
+module = ["axe_playwright_python.*"]
+ignore_missing_imports = true  # no type stubs published
