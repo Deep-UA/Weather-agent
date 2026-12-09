@@ -1,0 +1,146 @@
+"""Wiring tests for the agent: a scripted `FunctionModel` plays the LLM, so nothing here calls a model."""
+
+from collections.abc import Callable
+from datetime import UTC, date, datetime
+
+import pytest
+from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart, ToolReturnPart
+from pydantic_ai.models.function import AgentInfo, FunctionModel
+
+from tests.support.fakes import FIXTURE_DAY, PULAWY, FakeWeatherProvider
+from weather_agent.agent import INSTRUCTIONS, AgentDeps, AgentResult, ToolFailure, ask, build_agent
+from weather_agent.model import HAIKU, ModelProfile
+from weather_core.errors import DateOutOfRangeError, RateLimitedError, UpstreamUnavailableError
+from weather_core.models import Forecast
+
+pytestmark = [pytest.mark.unit, pytest.mark.anyio]
+
+type Script = Callable[[list[ModelMessage], AgentInfo], ModelResponse]
+
+SEARCH = ToolCallPart("geo_search_location", {"query": "Puławy", "country_code": "PL"})
+FORECAST = ToolCallPart(
+    "weather_get_forecast",
+    {
+        "latitude": PULAWY.latitude,
+        "longitude": PULAWY.longitude,
+        "start_date": "2026-11-02",
+        "end_date": "2026-11-02",
+    },
+)
+
+
+def reply(kind: str, text: str) -> ToolCallPart:
+    return ToolCallPart("final_reply", {"kind": kind, "text": text})
+
+
+def scripted(*steps: ToolCallPart, seen: list[AgentInfo] | None = None) -> Script:
+    """A model that makes the given tool calls in order, one per request, then repeats the last."""
+
+    def run(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        if seen is not None:
+            seen.append(info)
+        turn = sum(isinstance(message, ModelResponse) for message in messages)
+        return ModelResponse(parts=[steps[min(turn, len(steps) - 1)]])
+
+    return run
+
+
+def deps_for(
+    provider: FakeWeatherProvider, *, now: datetime = FIXTURE_DAY, timezone: str = "Europe/Warsaw"
+) -> AgentDeps:
+    return AgentDeps(provider=provider, now=now, timezone=timezone)
+
+
+async def run_agent(script: Script, deps: AgentDeps, profile: ModelProfile = HAIKU) -> AgentResult:
+    agent = build_agent(FunctionModel(script), profile)
+    return await ask(agent, "What's the weather in Puławy tomorrow?", deps)
+
+
+def tool_returns(result: AgentResult) -> list[ToolReturnPart]:
+    return [part for message in result.messages for part in message.parts if isinstance(part, ToolReturnPart)]
+
+
+def retried(result: AgentResult) -> list[ToolReturnPart]:
+    """Tool calls that went back to the model as a retry (the tool raised `ModelRetry`)."""
+    return [part for part in tool_returns(result) if part.retry is not None]
+
+
+async def test_answers_after_searching_and_forecasting() -> None:
+    provider = FakeWeatherProvider()
+
+    result = await run_agent(scripted(SEARCH, FORECAST, reply("answer", "Overcast, -1 to 2 °C.")), deps_for(provider))
+
+    assert result.reply.kind == "answer"
+    assert provider.searches == ["Puławy"]
+    assert provider.forecasts == [
+        (PULAWY.latitude, PULAWY.longitude, date(2026, 11, 2), date(2026, 11, 2), provider.forecasts[0][4])
+    ]
+    # The tool results are in the run's messages, which is where grounding checks read the facts from.
+    forecast = next(part.content for part in tool_returns(result) if part.tool_name == "weather_get_forecast")
+    assert isinstance(forecast, Forecast)
+    assert forecast.days[0].temperature_max == 2.0
+
+
+async def test_instructions_end_with_the_users_local_date() -> None:
+    seen: list[AgentInfo] = []
+    # 23:30 UTC on the 8th is already the 9th in Tokyo: "tomorrow" must be anchored there.
+    now = datetime(2026, 12, 8, 23, 30, tzinfo=UTC)
+
+    await run_agent(
+        scripted(reply("refuse", "Not weather."), seen=seen),
+        deps_for(FakeWeatherProvider(), now=now, timezone="Asia/Tokyo"),
+    )
+
+    instructions = seen[0].instructions or ""
+    assert INSTRUCTIONS.strip() in instructions
+    assert instructions.rstrip().endswith("The user's local date is Wednesday 2026-12-09 (timezone Asia/Tokyo).")
+
+
+async def test_wrong_arguments_go_back_to_the_model_with_the_error_message() -> None:
+    error = DateOutOfRangeError("Forecasts cover at most 16 days ahead; 2027-01-01 is too far.")
+    provider = FakeWeatherProvider(error=error)
+
+    result = await run_agent(scripted(SEARCH, FORECAST, FORECAST, reply("answer", "ok")), deps_for(provider))
+
+    [retry] = retried(result)
+    assert retry.content == str(error)
+    assert len(provider.forecasts) == 2
+    assert result.reply.kind == "answer"
+
+
+@pytest.mark.parametrize("error", [RateLimitedError("Open-Meteo is rate limiting."), UpstreamUnavailableError("Down.")])
+async def test_service_failures_become_a_tool_result_not_a_retry_or_a_crash(error: Exception) -> None:
+    provider = FakeWeatherProvider(error=error)
+
+    result = await run_agent(
+        scripted(SEARCH, FORECAST, reply("error", "Weather data is unavailable.")), deps_for(provider)
+    )
+
+    assert retried(result) == []
+    assert len(provider.forecasts) == 1
+    failure = next(part.content for part in tool_returns(result) if part.tool_name == "weather_get_forecast")
+    assert isinstance(failure, ToolFailure)
+    assert failure.error == str(error)
+    assert "Don't call this tool again" in failure.advice
+    assert result.reply.kind == "error"
+
+
+async def test_a_model_that_never_finishes_hits_the_step_cap_and_gets_an_error_reply() -> None:
+    provider = FakeWeatherProvider()
+
+    result = await run_agent(scripted(SEARCH), deps_for(provider))  # searches forever
+
+    assert result.reply.kind == "error"
+    assert 0 < len(provider.searches) <= 4  # the tool-call cap, not a runaway loop
+    assert result.messages  # the partial transcript is kept for diagnosis
+
+
+async def test_the_reply_is_requested_as_an_output_tool_by_default() -> None:
+    seen: list[AgentInfo] = []
+
+    await run_agent(scripted(reply("refuse", "Not weather."), seen=seen), deps_for(FakeWeatherProvider()))
+
+    assert [tool.name for tool in seen[0].function_tools] == ["geo_search_location", "weather_get_forecast"]
+    assert [tool.name for tool in seen[0].output_tools] == ["final_reply"]
+    schema = seen[0].output_tools[0].parameters_json_schema
+    assert schema["$defs"]["ReplyKind"]["enum"] == ["answer", "clarify", "refuse", "limit", "error"]

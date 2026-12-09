@@ -8,3 +8,7 @@ __pycache__/
 .ruff_cache/
 .venv.nosync/
 .idea/
+# Draft avatar art: large and not cleared for the public repo (see research/plan.md, phase 3b)
+Gemini_Generated_Image_*.png
+# Screenshots and logs from the Playwright MCP session
+.playwright-mcp/

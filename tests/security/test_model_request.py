@@ -13,9 +13,12 @@ import pytest
 from pydantic_ai import Agent, models
 from pydantic_ai.models.anthropic import AnthropicModelSettings
 
-from weather_agent.model import MODEL_NAME, MODEL_SETTINGS, build_model
+from weather_agent.model import HAIKU, build_model
 
 pytestmark = pytest.mark.security
+
+MODEL_NAME = HAIKU.model_name
+MODEL_SETTINGS = AnthropicModelSettings(**HAIKU.settings)  # type: ignore[typeddict-item]
 
 SAMPLING_PARAMS = frozenset({"temperature", "top_p", "top_k"})
 EFFORT_ALLOWED_WITH_THINKING_DISABLED = frozenset({"low", "medium", "high"})
@@ -74,7 +77,9 @@ async def run_once(captured: list[httpx2.Request], settings: AnthropicModelSetti
         return httpx2.Response(200, json=MINIMAL_MESSAGE)
 
     client = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
-    agent = Agent(build_model(api_key="test", http_client=client), model_settings=settings, instructions="Be brief.")
+    agent = Agent(
+        build_model(HAIKU, api_key="test", http_client=client), model_settings=settings, instructions="Be brief."
+    )
     await agent.run("What's the weather in Warsaw?")
     assert len(captured) == 1
     body: dict[str, Any] = json.loads(captured[0].content)

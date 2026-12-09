@@ -1,18 +1,21 @@
 [project]
 name = "weather-agent"
 version = "0.1.0"
-description = "A tested weather agent: PydanticAI on Claude Haiku 5.5 with Open-Meteo data."
+description = "A tested weather agent: PydanticAI on swappable local and Claude models, with Open-Meteo data."
 authors = [
     { email = "dmitriy.popovych@gmail.com" }
 ]
 requires-python = ">=3.13,<3.14"
 dependencies = [
-    "pydantic-ai-slim[anthropic]>=2.64,<3",
+    "fastapi>=0.166.0",
+    "pydantic-ai-slim[anthropic,openai]>=2.64,<3",
     "tzdata>=2025.2",
+    "uvicorn>=0.30",
 ]
 
 [project.scripts]
 weather = "weather_core.cli:main"
+weather-agent = "weather_agent.cli:main"
 
 [build-system]
 requires = ["uv_build>=0.11.16,<0.12.0"]
@@ -23,7 +26,10 @@ module-name = ["weather_core", "weather_agent", "weather_api"]
 
 [dependency-groups]
 dev = [
+    "axe-playwright-python>=0.1.10",
     "mypy>=2.4,<3",
+    "playwright>=1.65.3",
+    "pydantic-evals==2.64.0",
     "pytest>=9.2,<10",
     "pytest-recording>=0.14,<0.15",
     "ruff>=0.17,<0.18",
@@ -62,6 +68,10 @@ select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "PT", "S"]
 
 [tool.mypy]
 strict = true
-files = ["src", "tests"]
+files = ["src", "tests", "evals"]
 mypy_path = ["src", "."]
 explicit_package_bases = true
+
+[[tool.mypy.overrides]]
+module = ["axe_playwright_python.*"]
+ignore_missing_imports = true  # no type stubs published
