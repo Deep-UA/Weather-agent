@@ -17,6 +17,7 @@ A public portfolio project for learning to test an LLM agent: PydanticAI with Op
 - Install: `uv sync`
 - PR-tier checks (what CI runs): `uv run ruff format --check . && uv run ruff check . && uv run mypy && uv run pytest` (the default `-m` already excludes `llm`, `live` and `smoke`)
 - Live Open-Meteo checks, by hand: `uv run pytest -m live`
+- Ask the agent one question: `uv run weather-agent --model ollama:gemma4:26b --tz Europe/Warsaw --trace "..."`. Local models need the `weather-*` Ollama tags built first from `ollama/*.Modelfile` (see `ollama/README.md`); profiles live in `src/weather_agent/model.py`.
 - One test: `uv run pytest tests/unit/weather_core/test_cache.py -k <name>`. Tests in `live`, `llm` or `smoke` stay deselected by the default `-m` even when named by path, so add `-m live` for those.
 - Run the tools without the agent: `uv run weather search|forecast|place ...` (see README); `--json` prints exactly what the agent's tool returns
 

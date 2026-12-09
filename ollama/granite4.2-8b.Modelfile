@@ -1,0 +1,3 @@
+FROM ibm/granite4.2:8b
+# Ollama's OpenAI-compatible endpoint ignores num_ctx in requests and defaults to 4096 tokens.
+PARAMETER num_ctx 16384

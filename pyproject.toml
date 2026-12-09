@@ -1,18 +1,19 @@
 [project]
 name = "weather-agent"
 version = "0.1.0"
-description = "A tested weather agent: PydanticAI on Claude Haiku 5.5 with Open-Meteo data."
+description = "A tested weather agent: PydanticAI on swappable local and Claude models, with Open-Meteo data."
 authors = [
     { email = "dmitriy.popovych@gmail.com" }
 ]
 requires-python = ">=3.13,<3.14"
 dependencies = [
-    "pydantic-ai-slim[anthropic]>=2.64,<3",
+    "pydantic-ai-slim[anthropic,openai]>=2.64,<3",
     "tzdata>=2025.2",
 ]
 
 [project.scripts]
 weather = "weather_core.cli:main"
+weather-agent = "weather_agent.cli:main"
 
 [build-system]
 requires = ["uv_build>=0.11.16,<0.12.0"]

@@ -3,7 +3,7 @@ from datetime import UTC, date, datetime
 import pytest
 import time_machine
 
-from weather_core.dates import forecast_window, local_today, utc_now
+from weather_core.dates import forecast_window, local_today, resolve_timezone, utc_now
 from weather_core.wmo import WMO_CODES, describe_weather_code
 
 pytestmark = pytest.mark.unit
@@ -51,3 +51,21 @@ def test_unknown_and_missing_weather_codes() -> None:
 def test_every_documented_code_is_mapped() -> None:
     documented = {0, 1, 2, 3, 45, 48, 51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 71, 73, 75, 77, 80, 81, 82, 85, 86}
     assert set(WMO_CODES) == documented | {95, 96, 99}
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("Europe/Warsaw", "Europe/Warsaw"),
+        ("UTC", "UTC"),
+        (None, "UTC"),
+        ("", "UTC"),
+        ("Mars/Olympus", "UTC"),
+        ("europe/warsaw", "UTC"),  # IANA names are case-sensitive; a near miss falls back rather than guessing
+        ("../../etc/passwd", "UTC"),
+        ("Europe/Warsaw\n", "UTC"),
+        ("A" * 5000, "UTC"),
+    ],
+)
+def test_resolve_timezone_accepts_only_known_names(name: str | None, expected: str) -> None:
+    assert resolve_timezone(name) == expected

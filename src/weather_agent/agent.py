@@ -1,0 +1,159 @@
+"""The weather agent: two tools that wrap `weather_core.tools`, and a structured `{kind, text}` reply.
+
+The reply's `kind` lets tests check behaviour exactly (answer, clarify, refuse, limit, error). Facts for
+grounding checks come from the tool results in the run's messages, never from what the model reports.
+"""
+
+from dataclasses import dataclass
+from datetime import date, datetime
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+from pydantic_ai import (
+    Agent,
+    ModelRetry,
+    NativeOutput,
+    PromptedOutput,
+    RunContext,
+    ToolOutput,
+    UsageLimits,
+    capture_run_messages,
+)
+from pydantic_ai.exceptions import UsageLimitExceeded
+from pydantic_ai.messages import ModelMessage
+from pydantic_ai.models import Model
+from pydantic_ai.output import OutputSpec
+
+from weather_agent.model import ModelProfile, OutputMode
+from weather_core import tools
+from weather_core.dates import local_today
+from weather_core.errors import InvalidRequestError, WeatherError
+from weather_core.models import Forecast, Units
+from weather_core.provider import WeatherProvider
+
+# A normal answer takes three requests: search, forecast, reply. The rest is room for one clarification
+# or one corrected tool call.
+USAGE_LIMITS = UsageLimits(request_limit=5, tool_calls_limit=4)
+
+INSTRUCTIONS = """\
+You answer questions about the weather, using only the data your tools return.
+
+How to work:
+- Find the place with geo_search_location, then get the weather with weather_get_forecast.
+- Search for the place's name in its dictionary form, in the local language or English, not as the user
+  inflected it: "Puławy" for "в Пулавах". If nothing matches, try one other spelling before asking.
+- If geo_search_location says the place is ambiguous, ask the user which one they mean (kind "clarify").
+  Don't guess.
+- Work out the dates from the user's local date given below. Dates passed to weather_get_forecast are
+  local dates at the place.
+- Every number in your answer must come from a tool result. Name the place you used.
+- Reply in the user's language, in plain text without Markdown.
+
+Kinds of reply:
+- answer: you have the weather data the user asked for.
+- clarify: you need the user to say something more, such as which place they mean.
+- refuse: the request is not about weather.
+- limit: the data can't cover it, for example a date more than 16 days ahead or before 1940.
+- error: the weather service failed; say fresh data is unavailable right now.
+"""
+
+type ReplyKind = Literal["answer", "clarify", "refuse", "limit", "error"]
+
+
+class Reply(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    kind: ReplyKind = Field(description="Which kind of reply this is; see the instructions")
+    text: str = Field(description="The message to the user")
+
+
+class ToolFailure(BaseModel):
+    """What a tool returns when the weather service fails, so the model can tell the user."""
+
+    error: str
+    advice: str = "Don't call this tool again for this question. Reply with kind 'error'."
+
+
+@dataclass(frozen=True)
+class AgentDeps:
+    provider: WeatherProvider
+    now: datetime  # aware; from the injected clock
+    timezone: str  # the user's IANA timezone, already checked with `resolve_timezone`
+
+
+@dataclass(frozen=True)
+class AgentResult:
+    reply: Reply
+    messages: list[ModelMessage]
+
+
+def _output_type(mode: OutputMode) -> OutputSpec[Reply]:
+    if mode == "native":
+        return NativeOutput(Reply)
+    if mode == "prompted":
+        return PromptedOutput(Reply)
+    return ToolOutput(Reply, name="final_reply")
+
+
+def build_agent(model: Model, profile: ModelProfile) -> Agent[AgentDeps, Reply]:
+    agent = Agent(
+        model,
+        deps_type=AgentDeps,
+        output_type=_output_type(profile.output_mode),
+        instructions=INSTRUCTIONS,
+        model_settings=profile.settings,
+        retries=1,
+    )
+
+    # Registered after the static instructions, so the part that changes daily comes last and the rest
+    # of the prompt stays cacheable.
+    @agent.instructions
+    def users_date(ctx: RunContext[AgentDeps]) -> str:
+        today = local_today(ctx.deps.now, ctx.deps.timezone)
+        return f"The user's local date is {today:%A %Y-%m-%d} (timezone {ctx.deps.timezone})."
+
+    @agent.tool
+    async def geo_search_location(
+        ctx: RunContext[AgentDeps], query: str, country_code: str | None = None
+    ) -> tools.LocationSearch | ToolFailure:
+        """Find the place the user named. `country_code` (ISO 3166-1 alpha-2, e.g. "PL") narrows the search.
+        Read `note`: it says whether to ask the user which place they mean."""
+        try:
+            return await tools.geo_search_location(ctx.deps.provider, query, country_code=country_code)
+        except InvalidRequestError as error:
+            raise ModelRetry(str(error)) from error
+        except WeatherError as error:
+            return ToolFailure(error=str(error))
+
+    @agent.tool
+    async def weather_get_forecast(
+        ctx: RunContext[AgentDeps],
+        latitude: float,
+        longitude: float,
+        start_date: date,
+        end_date: date,
+        units: Units = Units.METRIC,
+    ) -> Forecast | ToolFailure:
+        """Daily weather from `start_date` to `end_date` (local dates at the place, inclusive), with current
+        conditions when the range includes today. Covers 1940 up to 16 days ahead, at most 16 days per call."""
+        try:
+            return await tools.weather_get_forecast(ctx.deps.provider, latitude, longitude, start_date, end_date, units)
+        except InvalidRequestError as error:
+            # Wrong arguments: let the model fix them.
+            raise ModelRetry(str(error)) from error
+        except WeatherError as error:
+            # Rate limits and outages: retrying won't help, so report it instead of looping.
+            return ToolFailure(error=str(error))
+
+    return agent
+
+
+async def ask(agent: Agent[AgentDeps, Reply], question: str, deps: AgentDeps) -> AgentResult:
+    """Run one user turn. A run that hits the step cap becomes an `error` reply instead of an exception."""
+    with capture_run_messages() as messages:
+        try:
+            result = await agent.run(question, deps=deps, usage_limits=USAGE_LIMITS)
+        except UsageLimitExceeded:
+            reply = Reply(kind="error", text="Sorry, I couldn't finish looking that up. Please try again.")
+            return AgentResult(reply=reply, messages=messages)
+    return AgentResult(reply=result.output, messages=result.all_messages())
