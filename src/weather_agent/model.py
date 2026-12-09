@@ -1,6 +1,6 @@
 """The one place models and their request settings are defined: a registry of named profiles.
 
-Pick a profile with `WEATHER_MODEL` (default `ollama:qwen3:4b`). Comparing models means running the same
+Pick a profile with `WEATHER_MODEL` (default `ollama:granite4.2:8b`). Comparing models means running the same
 cases under different profiles, so everything that changes a model's behaviour lives in its profile.
 
 Claude Haiku 5.5 rejects `temperature`, `top_p` and `top_k`, and from API version 2026-10-21 every Claude
@@ -25,7 +25,7 @@ from pydantic_ai.providers.anthropic import AnthropicProvider
 from pydantic_ai.providers.ollama import OllamaProvider
 from pydantic_ai.settings import ModelSettings
 
-DEFAULT_PROFILE = "ollama:qwen3:4b"
+DEFAULT_PROFILE = "ollama:granite4.2:8b"
 OLLAMA_BASE_URL = "http://localhost:11434/v1"
 LOCAL_SEED = 7
 

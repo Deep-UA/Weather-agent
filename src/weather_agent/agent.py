@@ -4,6 +4,7 @@ The reply's `kind` lets tests check behaviour exactly (answer, clarify, refuse, 
 grounding checks come from the tool results in the run's messages, never from what the model reports.
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Literal
@@ -20,7 +21,7 @@ from pydantic_ai import (
     capture_run_messages,
 )
 from pydantic_ai.exceptions import UsageLimitExceeded
-from pydantic_ai.messages import ModelMessage
+from pydantic_ai.messages import ModelMessage, ToolCallPart
 from pydantic_ai.models import Model
 from pydantic_ai.output import OutputSpec
 
@@ -34,6 +35,8 @@ from weather_core.provider import WeatherProvider
 # A normal answer takes three requests: search, forecast, reply. The rest is room for one clarification
 # or one corrected tool call.
 USAGE_LIMITS = UsageLimits(request_limit=5, tool_calls_limit=4)
+
+TOOL_NAMES = frozenset({"geo_search_location", "weather_get_forecast"})
 
 INSTRUCTIONS = """\
 You answer questions about the weather, using only the data your tools return.
@@ -148,12 +151,30 @@ def build_agent(model: Model, profile: ModelProfile) -> Agent[AgentDeps, Reply]:
     return agent
 
 
-async def ask(agent: Agent[AgentDeps, Reply], question: str, deps: AgentDeps) -> AgentResult:
-    """Run one user turn. A run that hits the step cap becomes an `error` reply instead of an exception."""
+async def ask(
+    agent: Agent[AgentDeps, Reply],
+    question: str,
+    deps: AgentDeps,
+    *,
+    on_tool: Callable[[str], None] | None = None,
+) -> AgentResult:
+    """Run one user turn. A run that hits the step cap becomes an `error` reply instead of an exception.
+
+    `on_tool` is called with the tool's name each time the model starts a tool call, so a caller can show progress.
+    """
+
     with capture_run_messages() as messages:
         try:
-            result = await agent.run(question, deps=deps, usage_limits=USAGE_LIMITS)
+            async with agent.iter(question, deps=deps, usage_limits=USAGE_LIMITS) as run:
+                async for node in run:
+                    if on_tool and Agent.is_call_tools_node(node):
+                        for part in node.model_response.parts:
+                            if isinstance(part, ToolCallPart) and part.tool_name in TOOL_NAMES:
+                                on_tool(part.tool_name)
+            result = run.result
         except UsageLimitExceeded:
             reply = Reply(kind="error", text="Sorry, I couldn't finish looking that up. Please try again.")
             return AgentResult(reply=reply, messages=messages)
+    if result is None:
+        raise RuntimeError("The agent run ended without a result")
     return AgentResult(reply=result.output, messages=result.all_messages())

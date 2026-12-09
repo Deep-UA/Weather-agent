@@ -26,14 +26,19 @@ from weather_core.open_meteo import OpenMeteoProvider
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="weather-agent", description="Ask the weather agent one question.")
     parser.add_argument("question")
-    parser.add_argument("--model", choices=list(PROFILES), help="model profile (default: WEATHER_MODEL or qwen3:4b)")
+    parser.add_argument(
+        "--model", choices=list(PROFILES), help="model profile (default: WEATHER_MODEL or granite4.2:8b)"
+    )
     parser.add_argument("--tz", default="UTC", help="your IANA timezone, e.g. Europe/Warsaw (default: UTC)")
     parser.add_argument("--trace", action="store_true", help="print each tool call and its result")
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if resolve_timezone(args.tz) != args.tz:
+        parser.error(f"unknown timezone {args.tz!r}; use an IANA name such as Europe/Warsaw")
     os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
     return asyncio.run(_run(args))
 
