@@ -7,10 +7,13 @@ the translation was tried on. A question in any other language is answered by th
 Translation is best effort. A failed call, or a translation that loses a number, falls back to the English reply.
 """
 
+import os
 import re
+from pathlib import Path
 from typing import Protocol
 
 import httpx2
+from dotenv import dotenv_values
 
 DEEPL_FREE_URL = "https://api-free.deepl.com/v2/translate"
 DEEPL_PRO_URL = "https://api.deepl.com/v2/translate"
@@ -65,3 +68,13 @@ class DeepLTranslator:
             return str(response.json()["translations"][0]["text"])
         except (ValueError, KeyError, IndexError, TypeError):
             raise TranslationError("DeepL sent an unexpected response") from None
+
+
+def translator_from_env(client: httpx2.AsyncClient, env_file: Path | None = None) -> Translator | None:
+    """DeepL, if `DEEPL_API_KEY` is in the environment or in the repo's `.env`; None without a key.
+
+    The environment wins over the file. Only that one variable is read from `.env`, so nothing else in the file
+    leaks into `os.environ`. Without `env_file` the nearest `.env` above this module is used.
+    """
+    key = os.environ.get("DEEPL_API_KEY") or dotenv_values(env_file).get("DEEPL_API_KEY")
+    return DeepLTranslator(client, key) if key else None

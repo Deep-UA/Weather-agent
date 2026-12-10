@@ -9,6 +9,7 @@ requires-python = ">=3.13,<3.14"
 dependencies = [
     "fastapi>=0.166.0",
     "pydantic-ai-slim[anthropic,openai]>=2.64,<3",
+    "python-dotenv>=1.0",
     "tzdata>=2025.2",
     "uvicorn>=0.30",
 ]

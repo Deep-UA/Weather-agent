@@ -1,6 +1,8 @@
 """Language detection, the number check and the DeepL client (HTTP mocked, no key, no network)."""
 
 import json
+import os
+from pathlib import Path
 
 import httpx2
 import pytest
@@ -13,6 +15,7 @@ from weather_api.translation import (
     DeepLTranslator,
     TranslationError,
     numbers_preserved,
+    translator_from_env,
 )
 
 pytestmark = [pytest.mark.unit, pytest.mark.anyio]
@@ -110,3 +113,48 @@ async def test_the_key_never_appears_in_an_error(mock_http: MockHTTP) -> None:
             await DeepLTranslator(client, KEY).to_ukrainian("Hello.")
 
     assert KEY not in str(raised.value)
+
+
+async def test_the_key_can_come_from_the_env_file(
+    mock_http: MockHTTP, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("DEEPL_API_KEY", raising=False)
+    env_file = tmp_path / ".env"
+    env_file.write_text("OTHER=1\nDEEPL_API_KEY=from-file:fx\n")
+    route = mock_http.post(DEEPL_FREE_URL, reply_with("Так."))
+
+    async with mock_http.client() as client:
+        translator = translator_from_env(client, env_file)
+        assert translator is not None
+        await translator.to_ukrainian("Yes.")
+
+    assert route.calls[0].headers["authorization"] == "DeepL-Auth-Key from-file:fx"
+
+
+async def test_the_environment_wins_over_the_env_file_and_the_file_leaks_nothing_else(
+    mock_http: MockHTTP, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("DEEPL_API_KEY", "from-env:fx")
+    monkeypatch.delenv("OTHER", raising=False)
+    env_file = tmp_path / ".env"
+    env_file.write_text("OTHER=1\nDEEPL_API_KEY=from-file:fx\n")
+    route = mock_http.post(DEEPL_FREE_URL, reply_with("Так."))
+
+    async with mock_http.client() as client:
+        translator = translator_from_env(client, env_file)
+        assert translator is not None
+        await translator.to_ukrainian("Yes.")
+
+    assert route.calls[0].headers["authorization"] == "DeepL-Auth-Key from-env:fx"
+    assert "OTHER" not in os.environ
+
+
+@pytest.mark.parametrize("content", [None, "", "DEEPL_API_KEY=\n", "OTHER=1\n"])
+async def test_no_key_means_no_translator(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, content: str | None) -> None:
+    monkeypatch.delenv("DEEPL_API_KEY", raising=False)
+    env_file = tmp_path / ".env"
+    if content is not None:
+        env_file.write_text(content)
+
+    async with httpx2.AsyncClient() as client:
+        assert translator_from_env(client, env_file) is None

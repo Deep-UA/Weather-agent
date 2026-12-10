@@ -14,7 +14,6 @@ Open-Meteo and GeoNames attribution is part of every `/chat` response and of the
 import asyncio
 import json
 import logging
-import os
 import time
 import uuid
 from collections import defaultdict, deque
@@ -33,10 +32,10 @@ from pydantic import BaseModel, Field
 from weather_agent.agent import AgentDeps, Reply, ask, build_agent, detect_language
 from weather_agent.model import build_model, get_profile
 from weather_api.translation import (
-    DeepLTranslator,
     TranslationError,
     Translator,
     numbers_preserved,
+    translator_from_env,
 )
 from weather_core.cache import CachedWeatherProvider
 from weather_core.dates import resolve_timezone, utc_now
@@ -120,7 +119,7 @@ def create_app(
     """Build the service. Tests pass a scripted agent runner, a fake provider and a fixed clock.
 
     A question in Ukrainian is answered in English by the agent and translated by `translator`. Without one,
-    `DEEPL_API_KEY` in the environment turns on DeepL (only for the real agent); with neither, the agent
+    `DEEPL_API_KEY` (environment or `.env`) turns on DeepL (only for the real agent); with neither, the agent
     answers in the user's language itself.
     """
     limiter = limiter or RateLimiter(RATE_LIMIT, RATE_WINDOW_SECONDS)
@@ -139,8 +138,7 @@ def create_app(
             profile = get_profile()
             model_name = profile.name
             app.state.agent = build_agent(build_model(profile), profile)
-            if translator is None and (key := os.environ.get("DEEPL_API_KEY")):
-                translator = DeepLTranslator(client, key)
+            translator = translator or translator_from_env(client)
         try:
             yield
         finally:
