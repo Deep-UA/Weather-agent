@@ -104,6 +104,38 @@ async def test_instructions_end_with_the_users_local_date() -> None:
     assert instructions.rstrip().endswith("The user's local date is Wednesday 2026-12-09 (timezone Asia/Tokyo).")
 
 
+@pytest.mark.parametrize(
+    ("reply_in_english", "present", "absent"),
+    [
+        (False, "Write the reply in the language of the user's question.", "Write the reply in English"),
+        (True, "Write the reply in English, whatever language the question is in.", "language of the user's question"),
+    ],
+)
+async def test_exactly_one_reply_language_rule_is_sent(reply_in_english: bool, present: str, absent: str) -> None:
+    seen: list[AgentInfo] = []
+    deps = AgentDeps(provider=FakeWeatherProvider(), now=FIXTURE_DAY, timezone="UTC", reply_in_english=reply_in_english)
+
+    await run_agent(scripted(reply("refuse", "Not weather."), seen=seen), deps)
+
+    instructions = seen[0].instructions or ""
+    assert present in instructions
+    assert absent not in instructions
+
+
+async def test_no_language_hint_is_added_when_a_translator_will_write_the_reply() -> None:
+    prompts: list[str] = []
+
+    def script(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        first = next(message for message in messages if isinstance(message, ModelRequest))
+        prompts.append(next(str(part.content) for part in first.parts if isinstance(part, UserPromptPart)))
+        return ModelResponse(parts=[reply("refuse", "Not weather.")])
+
+    deps = AgentDeps(provider=FakeWeatherProvider(), now=FIXTURE_DAY, timezone="UTC", reply_in_english=True)
+    await ask(build_agent(FunctionModel(script), HAIKU), "Яка погода в Пулавах завтра?", deps)
+
+    assert prompts == ["Яка погода в Пулавах завтра?"]  # no "(Відповідай українською.)" next to "reply in English"
+
+
 async def test_wrong_arguments_go_back_to_the_model_with_the_error_message() -> None:
     error = DateOutOfRangeError("Forecasts cover at most 16 days ahead; 2027-01-01 is too far.")
     provider = FakeWeatherProvider(error=error)

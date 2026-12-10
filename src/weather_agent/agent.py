@@ -51,9 +51,7 @@ How to work:
 - Work out the dates from the user's local date given below. Dates passed to weather_get_forecast are
   local dates at the place.
 - Every number in your answer must come from a tool result. Name the place you used.
-- Write the reply in plain text without Markdown, in the language of the user's question. Exception: if the
-  place name is written in another language than the rest of the question, write the whole reply in the
-  language of the place name. Example: "What's the weather in Київ tomorrow?" gets a reply in Ukrainian.
+- Write the reply in plain text without Markdown.
 
 Kinds of reply:
 - answer: you have the weather data the user asked for.
@@ -70,6 +68,19 @@ UKRAINIAN_WORDS = frozenset({"яка", "який", "яке", "які", "чи", "
 RUSSIAN_WORDS = frozenset({"какая", "какой", "какое", "какие", "будет", "сегодня", "неделя", "выходные", "мне"})
 
 
+def detect_language(question: str) -> Literal["uk", "ru"] | None:
+    """ "uk" or "ru" when the question is clearly Ukrainian or Russian, else None (including text with both)."""
+    letters = set(question)
+    words = set(re.findall(r"\w+", question.casefold()))
+    ukrainian = bool(letters & UKRAINIAN_LETTERS or words & UKRAINIAN_WORDS)
+    russian = bool(letters & RUSSIAN_LETTERS or words & RUSSIAN_WORDS)
+    if ukrainian and not russian:
+        return "uk"
+    if russian and not ukrainian:
+        return "ru"
+    return None
+
+
 def reply_language_hint(question: str) -> str | None:
     """A short reminder of the reply language when the question is clearly Ukrainian or Russian, else None.
 
@@ -79,15 +90,7 @@ def reply_language_hint(question: str) -> str | None:
     (a lone "Варшава", or a short question with no telltale letter or word) gets no hint: a general cue like
     "answer in the language of these words" made the model guess Russian or ignore it.
     """
-    letters = set(question)
-    words = set(re.findall(r"\w+", question.casefold()))
-    ukrainian = bool(letters & UKRAINIAN_LETTERS or words & UKRAINIAN_WORDS)
-    russian = bool(letters & RUSSIAN_LETTERS or words & RUSSIAN_WORDS)
-    if ukrainian and not russian:
-        return "Відповідай українською."
-    if russian and not ukrainian:
-        return "Отвечай по-русски."
-    return None
+    return {"uk": "Відповідай українською.", "ru": "Отвечай по-русски."}.get(detect_language(question) or "")
 
 
 type ReplyKind = Literal["answer", "clarify", "refuse", "limit", "error"]
@@ -112,6 +115,7 @@ class AgentDeps:
     provider: WeatherProvider
     now: datetime  # aware; from the injected clock
     timezone: str  # the user's IANA timezone, already checked with `resolve_timezone`
+    reply_in_english: bool = False  # set when a translator turns the reply into the user's language afterwards
 
 
 @dataclass(frozen=True)
@@ -138,8 +142,18 @@ def build_agent(model: Model, profile: ModelProfile) -> Agent[AgentDeps, Reply]:
         retries=1,
     )
 
-    # Registered after the static instructions, so the part that changes daily comes last and the rest
-    # of the prompt stays cacheable.
+    # Registered after the static instructions, so the parts that change come last and the rest of the
+    # prompt stays cacheable. The date goes last.
+    @agent.instructions
+    def reply_language(ctx: RunContext[AgentDeps]) -> str:
+        if ctx.deps.reply_in_english:
+            return "Write the reply in English, whatever language the question is in."
+        return (
+            "Write the reply in the language of the user's question. Exception: if the place name is written in "
+            "another language than the rest of the question, write the whole reply in the language of the place "
+            'name. Example: "What\'s the weather in Київ tomorrow?" gets a reply in Ukrainian.'
+        )
+
     @agent.instructions
     def users_date(ctx: RunContext[AgentDeps]) -> str:
         today = local_today(ctx.deps.now, ctx.deps.timezone)
@@ -195,7 +209,7 @@ async def ask(
 
     with capture_run_messages() as messages:
         try:
-            hint = reply_language_hint(question)
+            hint = None if deps.reply_in_english else reply_language_hint(question)
             prompt = question if hint is None else f"{question}\n\n({hint})"
             async with agent.iter(prompt, deps=deps, usage_limits=USAGE_LIMITS) as run:
                 async for node in run:

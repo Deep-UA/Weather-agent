@@ -14,6 +14,7 @@ Open-Meteo and GeoNames attribution is part of every `/chat` response and of the
 import asyncio
 import json
 import logging
+import os
 import time
 import uuid
 from collections import defaultdict, deque
@@ -29,8 +30,14 @@ from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from weather_agent.agent import AgentDeps, Reply, ask, build_agent
+from weather_agent.agent import AgentDeps, Reply, ask, build_agent, detect_language
 from weather_agent.model import build_model, get_profile
+from weather_api.translation import (
+    DeepLTranslator,
+    TranslationError,
+    Translator,
+    numbers_preserved,
+)
 from weather_core.cache import CachedWeatherProvider
 from weather_core.dates import resolve_timezone, utc_now
 from weather_core.open_meteo import OpenMeteoProvider
@@ -105,11 +112,17 @@ def create_app(
     run: Callable[..., object] | None = None,
     run_timeout: float = RUN_TIMEOUT_SECONDS,
     provider: WeatherProvider | None = None,
+    translator: Translator | None = None,
     clock: Callable[[], datetime] = utc_now,
     limiter: RateLimiter | None = None,
     serve_static: bool = True,
 ) -> FastAPI:
-    """Build the service. Tests pass a scripted agent runner, a fake provider and a fixed clock."""
+    """Build the service. Tests pass a scripted agent runner, a fake provider and a fixed clock.
+
+    A question in Ukrainian is answered in English by the agent and translated by `translator`. Without one,
+    `DEEPL_API_KEY` in the environment turns on DeepL (only for the real agent); with neither, the agent
+    answers in the user's language itself.
+    """
     limiter = limiter or RateLimiter(RATE_LIMIT, RATE_WINDOW_SECONDS)
     slots = asyncio.Semaphore(MAX_CONCURRENT_RUNS)
     pending = 0
@@ -118,7 +131,7 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        nonlocal model_name
+        nonlocal model_name, translator
         logging.basicConfig(format="%(asctime)s %(levelname)s %(name)s: %(message)s", level=logging.WARNING)
         client = httpx2.AsyncClient()
         app.state.provider = provider or CachedWeatherProvider(OpenMeteoProvider(client))
@@ -126,6 +139,8 @@ def create_app(
             profile = get_profile()
             model_name = profile.name
             app.state.agent = build_agent(build_model(profile), profile)
+            if translator is None and (key := os.environ.get("DEEPL_API_KEY")):
+                translator = DeepLTranslator(client, key)
         try:
             yield
         finally:
@@ -141,13 +156,30 @@ def create_app(
 
     TraceId = Annotated[str, Depends(guard)]
 
-    async def run_agent(request: Request, body: ChatRequest, on_tool: Callable[[str], None]) -> Reply:
-        deps = AgentDeps(provider=request.app.state.provider, now=clock(), timezone=resolve_timezone(body.timezone))
+    async def run_agent(request: Request, body: ChatRequest, on_tool: Callable[[str], None], english: bool) -> Reply:
+        deps = AgentDeps(
+            provider=request.app.state.provider,
+            now=clock(),
+            timezone=resolve_timezone(body.timezone),
+            reply_in_english=english,
+        )
         if run is not None:
             reply: Reply = await run(body.message, deps, on_tool)  # type: ignore[misc]
             return reply
         result = await ask(request.app.state.agent, body.message, deps, on_tool=on_tool)
         return result.reply
+
+    async def to_ukrainian(service: Translator, reply: Reply, trace_id: str) -> Reply:
+        """The reply in Ukrainian, or the English one when the translation fails or loses a number."""
+        try:
+            text = await service.to_ukrainian(reply.text)
+        except TranslationError as error:
+            logger.warning("translation failed, sending English (trace %s): %s", trace_id, error)
+            return reply
+        if not numbers_preserved(reply.text, text):
+            logger.warning("translation lost a number, sending English (trace %s)", trace_id)
+            return reply
+        return reply.model_copy(update={"text": text})
 
     def admit() -> None:
         if pending >= MAX_PENDING_RUNS:
@@ -158,6 +190,7 @@ def create_app(
         nonlocal pending
         pending += 1
         tool_calls = 0
+        active = translator if detect_language(body.message) == "uk" else None
 
         def count_tool(name: str) -> None:
             nonlocal tool_calls
@@ -168,7 +201,7 @@ def create_app(
         try:
             async with slots, asyncio.timeout(run_timeout):
                 started = time.perf_counter()
-                reply = await run_agent(request, body, count_tool)
+                reply = await run_agent(request, body, count_tool, active is not None)
                 finished = time.perf_counter()
         finally:
             pending -= 1
@@ -181,7 +214,7 @@ def create_app(
             tool_calls,
             trace_id,
         )
-        return reply
+        return reply if active is None else await to_ukrainian(active, reply, trace_id)
 
     @app.get("/health")
     async def health() -> dict[str, str]:

@@ -19,6 +19,7 @@ from weather_agent.agent import AgentDeps, Reply, ask, build_agent
 from weather_agent.model import DEFAULT_PROFILE, HAIKU
 from weather_api import app as app_module
 from weather_api.app import MAX_MESSAGE_CHARS, MAX_PENDING_RUNS, RateLimiter, create_app
+from weather_api.translation import TranslationError
 
 pytestmark = [pytest.mark.unit, pytest.mark.anyio]
 
@@ -333,3 +334,97 @@ async def test_each_finished_run_is_logged_with_its_time_kind_and_trace_id(caplo
     assert "tool_calls=2" in lines[0]
     assert f"trace={trace_id}" in lines[0]
     assert re.search(r"seconds=\d+\.\d ", lines[0])
+
+
+class FakeTranslator:
+    def __init__(self, result: str | Exception = "Завтра 12 °C.") -> None:
+        self.result = result
+        self.texts: list[str] = []
+
+    async def to_ukrainian(self, text: str) -> str:
+        self.texts.append(text)
+        if isinstance(self.result, Exception):
+            raise self.result
+        return self.result
+
+
+def english_reply_runner(text: str = "Tomorrow 12 °C.", kind: str = "clarify") -> tuple[Any, list[AgentDeps]]:
+    """A runner that returns a fixed English reply and records the deps it was given."""
+    seen: list[AgentDeps] = []
+
+    async def run(question: str, deps: AgentDeps, on_tool: Any) -> Reply:
+        seen.append(deps)
+        return Reply(kind=kind, text=text)  # type: ignore[arg-type]
+
+    return run, seen
+
+
+UKRAINIAN = {"message": "Яка погода в Києві завтра?"}
+
+
+async def test_a_ukrainian_question_gets_an_english_run_and_a_translated_reply() -> None:
+    run, seen = english_reply_runner()
+    translator = FakeTranslator()
+
+    async with client_for(make_app(run, translator=translator)) as client:
+        response = await client.post("/chat", json=UKRAINIAN)
+
+    assert seen[0].reply_in_english is True
+    assert translator.texts == ["Tomorrow 12 °C."]
+    assert response.json()["text"] == "Завтра 12 °C."
+    assert response.json()["kind"] == "clarify"  # only the text is translated
+
+
+async def test_the_stream_sends_the_translated_reply() -> None:
+    run, _ = english_reply_runner()
+
+    async with client_for(make_app(run, translator=FakeTranslator())) as client:
+        response = await client.post("/chat/stream", json=UKRAINIAN)
+
+    reply = dict(parse_events(response.text))["reply"]
+    assert reply["text"] == "Завтра 12 °C."
+    assert reply["kind"] == "clarify"
+
+
+async def test_other_languages_are_left_to_the_agent() -> None:
+    run, seen = english_reply_runner()
+    translator = FakeTranslator()
+
+    async with client_for(make_app(run, translator=translator)) as client:
+        response = await client.post("/chat", json={"message": "Pogoda w Lublinie jutro?"})
+
+    assert seen[0].reply_in_english is False
+    assert translator.texts == []
+    assert response.json()["text"] == "Tomorrow 12 °C."
+
+
+async def test_without_a_translator_a_ukrainian_question_is_left_to_the_agent() -> None:
+    run, seen = english_reply_runner()
+
+    async with client_for(make_app(run)) as client:
+        await client.post("/chat", json=UKRAINIAN)
+
+    assert seen[0].reply_in_english is False
+
+
+async def test_a_translation_failure_sends_the_english_reply_and_logs_it(caplog: pytest.LogCaptureFixture) -> None:
+    run, _ = english_reply_runner()
+    translator = FakeTranslator(TranslationError("DeepL answered 456"))
+
+    async with client_for(make_app(run, translator=translator)) as client:
+        response = await client.post("/chat", json=UKRAINIAN)
+
+    assert response.status_code == 200
+    assert response.json()["text"] == "Tomorrow 12 °C."
+    trace_id = response.json()["trace_id"]
+    assert any(trace_id in record.getMessage() and "456" in record.getMessage() for record in caplog.records)
+
+
+async def test_a_translation_that_loses_a_number_is_not_sent(caplog: pytest.LogCaptureFixture) -> None:
+    run, _ = english_reply_runner()
+
+    async with client_for(make_app(run, translator=FakeTranslator("Завтра 13 °C."))) as client:
+        response = await client.post("/chat", json=UKRAINIAN)
+
+    assert response.json()["text"] == "Tomorrow 12 °C."
+    assert any("lost a number" in record.getMessage() for record in caplog.records)

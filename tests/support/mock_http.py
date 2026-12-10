@@ -48,7 +48,14 @@ class MockHTTP:
 
     def get(self, url: str, *replies: Reply) -> Route:
         """Mock GET `url` (query string ignored). Replies are used in order; the last one repeats."""
-        route = Route("GET", url, list(replies))
+        return self._add("GET", url, replies)
+
+    def post(self, url: str, *replies: Reply) -> Route:
+        """Mock POST `url`, like `get`. Read what was sent from `route.calls`."""
+        return self._add("POST", url, replies)
+
+    def _add(self, method: str, url: str, replies: tuple[Reply, ...]) -> Route:
+        route = Route(method, url, list(replies))
         self.routes.append(route)
         return route
 

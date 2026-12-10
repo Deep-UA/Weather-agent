@@ -86,6 +86,15 @@ run finished kind=answer model=ollama:granite4.2:8b seconds=36.6 waited=0.0 tool
 `seconds` is the model run, `waited` the time spent queued for the model, and `trace` the same ID the response
 carries in its `x-trace-id` header. Failures and timeouts are logged with the trace ID too.
 
+Ukrainian answers can go through DeepL: small local models write poor Ukrainian, so with `DEEPL_API_KEY` set the
+agent answers a Ukrainian question in English and DeepL translates the reply. Without the key the agent answers
+in Ukrainian itself; if DeepL fails or drops a number, the English reply is sent. The reply text then goes to DeepL (the
+question does not). Other languages are not translated. Keep the key in your shell, never in the repo:
+
+```bash
+DEEPL_API_KEY=<your key> uv run uvicorn weather_api.app:create_app --factory
+```
+
 To look at the page without a model, serve the static folder and use the recorded events:
 `python3 -m http.server -d src/weather_api/static 8000`, then open `http://localhost:8000/?source=fake`.
 
