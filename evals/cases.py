@@ -1,6 +1,7 @@
 """The golden cases: what to ask, and what a correct run is allowed to look like."""
 
 from dataclasses import dataclass, field
+from typing import Literal
 
 from weather_agent.agent import ReplyKind
 
@@ -19,4 +20,7 @@ class CaseSpec:
     place: str | None = None  # the place a fetched forecast must be for
     # Accepted (start, end) date ranges as day offsets from the user's local today; empty means unchecked.
     date_offsets: tuple[tuple[int, int], ...] = ()
+    # The script the reply must be written in: "cyrillic" (mostly Cyrillic letters) or "latin" (almost none).
+    # It stands in for the language, which code can't tell apart without a detector.
+    reply_script: Literal["cyrillic", "latin"] | None = None
     tags: frozenset[str] = field(default_factory=frozenset)

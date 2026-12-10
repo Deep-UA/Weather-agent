@@ -83,6 +83,29 @@ def grade_tools(result: AgentResult, spec: CaseSpec) -> Verdict:
     return Verdict(True)
 
 
+CYRILLIC_SHARE_MIN = 0.6  # of the letters; place names and units written in Latin are allowed in a Cyrillic reply
+LATIN_REPLY_CYRILLIC_MAX = 0.1
+
+
+def cyrillic_share(text: str) -> float | None:
+    """The share of Cyrillic letters among all letters in `text`, or None if it has no letters."""
+    letters = [char for char in text if char.isalpha()]
+    if not letters:
+        return None
+    return sum("\u0400" <= char <= "\u04ff" for char in letters) / len(letters)
+
+
+def grade_language(result: AgentResult, spec: CaseSpec) -> Verdict:
+    if spec.reply_script is None:
+        return Verdict(True, "no language expectation")
+    share = cyrillic_share(result.reply.text)
+    if share is None:
+        return Verdict(False, "the reply has no letters")
+    if spec.reply_script == "cyrillic":
+        return Verdict(share >= CYRILLIC_SHARE_MIN, f"{share:.0%} of the letters are Cyrillic, wanted a Cyrillic reply")
+    return Verdict(share <= LATIN_REPLY_CYRILLIC_MAX, f"{share:.0%} of the letters are Cyrillic, wanted a Latin reply")
+
+
 def accepted_ranges(inputs: EvalInput, spec: CaseSpec) -> set[tuple[date, date]]:
     """The date ranges the case allows, worked out from the frozen clock and the user's timezone."""
     today = local_today(NOW, inputs.timezone)

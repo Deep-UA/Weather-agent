@@ -48,6 +48,16 @@ PLACES: tuple[Location, ...] = (
         population=755050,
     ),
     Location(
+        name="Kyiv",
+        latitude=50.45466,
+        longitude=30.5238,
+        timezone="Europe/Kyiv",
+        country="Ukraine",
+        country_code="UA",
+        region="Kyiv City",
+        population=2797553,
+    ),
+    Location(
         name="Tokyo",
         latitude=35.6895,
         longitude=139.69171,
@@ -109,7 +119,14 @@ PLACES: tuple[Location, ...] = (
     ),
 )
 
-ALIASES = {"warsaw": "warszawa", "krakow": "krakow", "cracow": "krakow", "tokio": "tokyo"}
+ALIASES = {
+    "warsaw": "warszawa",
+    "kiev": "kyiv",
+    "киів": "kyiv",
+    "krakow": "krakow",
+    "cracow": "krakow",
+    "tokio": "tokyo",
+}
 
 
 def normalize(name: str) -> str:

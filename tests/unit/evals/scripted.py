@@ -5,12 +5,21 @@ graders see genuine messages."""
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import timedelta
+from typing import Literal
 
 from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart, ToolReturnPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from evals.cases import CaseSpec, EvalInput
-from evals.graders import Verdict, accepted_ranges, grade_dates, grade_grounding, grade_kind, grade_tools
+from evals.graders import (
+    Verdict,
+    accepted_ranges,
+    grade_dates,
+    grade_grounding,
+    grade_kind,
+    grade_language,
+    grade_tools,
+)
 from evals.harness import deps_for
 from evals.world import PLACES, normalize
 from weather_agent.agent import AgentResult, ReplyKind, ask, build_agent
@@ -29,6 +38,7 @@ class Variation:
     search: str | None = None  # search for this text instead of the place's name
     stop_after_search: bool = False  # answer right after the search, without a forecast
     fetch_forecast: bool | None = None  # force fetching (True) or not fetching (False)
+    reply_script: Literal["cyrillic", "latin"] | None = None  # write the reply in this script, whatever the case wants
 
 
 ORACLE = Variation()
@@ -73,7 +83,10 @@ def script_for(
             text = variation.text
         elif forecast is not None and forecast.days:
             day = forecast.days[0]
-            text = f"{place.name}: max {day.temperature_max} °C, min {day.temperature_min} °C."
+            if (variation.reply_script or spec.reply_script) == "cyrillic":
+                text = f"Завтра: макс {day.temperature_max} °C, мін {day.temperature_min} °C."
+            else:
+                text = f"{place.name}: max {day.temperature_max} °C, min {day.temperature_min} °C."
         else:
             text = "I can't help with that."
         return ModelResponse(parts=[ToolCallPart("final_reply", {"kind": kind, "text": text})])
@@ -92,6 +105,7 @@ def grade_all(result: AgentResult, inputs: EvalInput, spec: CaseSpec) -> dict[st
         "tools": grade_tools(result, spec),
         "dates": grade_dates(result, inputs, spec),
         "grounded": grade_grounding(result, inputs),
+        "language": grade_language(result, spec),
     }
 
 

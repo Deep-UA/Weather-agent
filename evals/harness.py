@@ -32,7 +32,7 @@ def make_task(agent: Agent[AgentDeps, Reply]) -> Callable[[EvalInput], Awaitable
 
 @dataclass
 class CodeGraders(Evaluator[EvalInput, AgentResult, CaseSpec]):
-    """Four pass/fail checks and the cost of the run as scores."""
+    """Five pass/fail checks and the cost of the run as scores."""
 
     def evaluate(self, ctx: EvaluatorContext[EvalInput, AgentResult, CaseSpec]) -> EvaluatorOutput:
         spec = ctx.metadata
@@ -43,6 +43,7 @@ class CodeGraders(Evaluator[EvalInput, AgentResult, CaseSpec]):
             "tools": graders.grade_tools(ctx.output, spec),
             "dates": graders.grade_dates(ctx.output, ctx.inputs, spec),
             "grounded": graders.grade_grounding(ctx.output, ctx.inputs),
+            "language": graders.grade_language(ctx.output, spec),
         }
         output: dict[str, bool | int | EvaluationReason] = {
             name: EvaluationReason(verdict.passed, verdict.reason or None) for name, verdict in verdicts.items()
