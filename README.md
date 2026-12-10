@@ -1,7 +1,7 @@
 # Weather agent
 
-A weather assistant built to show how to test an LLM agent properly: a PydanticAI agent on Claude Haiku 5.5,
-with weather data from [Open-Meteo](https://open-meteo.com/). Weather answers are full of checkable numbers, so
+A weather assistant built to show how to test an LLM agent properly: a PydanticAI agent that runs on local
+open-weight models through Ollama (Claude Haiku 5.5 is the baseline), with weather data from [Open-Meteo](https://open-meteo.com/). Weather answers are full of checkable numbers, so
 most of the test suite can grade the agent with plain code instead of an LLM judge.
 
 The design and the build phases are in [research/plan.md](research/plan.md).
@@ -12,8 +12,8 @@ The design and the build phases are in [research/plan.md](research/plan.md).
 |---|---|
 | 0. Foundations: uv project, strict lint and types, zero-token PR checks | Done |
 | 1. `weather_core`: Open-Meteo client, caching, failure handling, CLI | Done |
-| 2. The agent | Next |
-| 3. FastAPI service and chat page | Planned |
+| 2. The agent: swappable local models, frozen eval world, golden cases, code graders | In progress (matrix run, LLM judge and Langfuse to do) |
+| 3. FastAPI service and chat page | Done (the avatar is a placeholder) |
 | 4. Deploy to AWS Lambda | Planned |
 | 5a. Nightly real-model regression suite | Planned |
 
@@ -43,6 +43,51 @@ reach 16 days ahead; older dates come from the archive, back to 1940.
 
 Exit codes: `0` success, `1` weather-data error (one line on stderr), `2` usage error, `3` no match or an
 ambiguous place.
+
+## Run the agent by hand
+
+The agent runs on local models through [Ollama](https://ollama.com/). Install Ollama, then pull the base models and
+build the `weather-*` tags once (they give each model a 16k context; see [ollama/README.md](ollama/README.md)):
+
+```bash
+ollama pull qwen3:4b && ollama pull ibm/granite4.2:8b && ollama pull gemma4:26b
+for f in ollama/*.Modelfile; do ollama create "weather-$(basename "$f" .Modelfile | sed 's/-\([^-]*\)$/:\1/')" -f "$f"; done
+```
+
+Ask one question from the terminal. The first answer is slower while the model loads (about 40 s for
+`granite4.2:8b`, over 2 minutes for `qwen3:4b`):
+
+```bash
+uv run weather-agent --tz Europe/Warsaw "What's the weather in Puławy tomorrow?"
+uv run weather-agent --model ollama:gemma4:26b --trace "Weather in Springfield?"   # also print each tool call
+```
+
+`--model` takes a profile name from `src/weather_agent/model.py`; without it the agent uses `WEATHER_MODEL`, then
+`ollama:granite4.2:8b`. `--tz` is your IANA timezone, so "tomorrow" means your tomorrow.
+
+Run the chat service and its page:
+
+```bash
+uv run uvicorn weather_api.app:create_app --factory --host 127.0.0.1 --port 8000
+WEATHER_MODEL=ollama:gemma4:26b uv run uvicorn weather_api.app:create_app --factory   # another model
+```
+
+Open <http://127.0.0.1:8000>. The API is `GET /health`, `POST /chat` and `POST /chat/stream` (server-sent events;
+see the top of `src/weather_api/app.py` for the event contract). Limits: 10 requests per minute per client, one
+answer at a time (up to 4 running or waiting, then HTTP 503), and 300 seconds per answer. Behind a proxy, add
+`--proxy-headers --forwarded-allow-ips=<proxy address>` so the limit counts real clients.
+
+Every finished answer writes one line to the server's output, so you can see how long it took:
+
+```text
+run finished kind=answer model=ollama:granite4.2:8b seconds=36.6 waited=0.0 tool_calls=2 trace=<id>
+```
+
+`seconds` is the model run, `waited` the time spent queued for the model, and `trace` the same ID the response
+carries in its `x-trace-id` header. Failures and timeouts are logged with the trace ID too.
+
+To look at the page without a model, serve the static folder and use the recorded events:
+`python3 -m http.server -d src/weather_api/static 8000`, then open `http://localhost:8000/?source=fake`.
 
 ## Tests
 
