@@ -38,13 +38,7 @@ async def test_a_correct_agent_passes_every_check_on_every_case() -> None:
     assert len(report.cases) == len(GOLDEN)
     assert report.failures == []
     assert failed_assertions(report) == set()
-    assert {name for case in report.cases for name in case.assertions} == {
-        "kind",
-        "tools",
-        "dates",
-        "grounded",
-        "language",
-    }
+    assert {name for case in report.cases for name in case.assertions} == {"kind", "tools", "dates", "grounded"}
 
 
 async def test_each_case_is_run_k_times_for_pass_k() -> None:

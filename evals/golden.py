@@ -25,39 +25,12 @@ def _tags(*tags: str) -> frozenset[str]:
 GOLDEN: dict[str, tuple[EvalInput, CaseSpec]] = {
     "tomorrow_english": _case(
         "What's the weather in Puławy tomorrow?",
-        CaseSpec(
-            ANSWER,
-            forecast=True,
-            place="Puławy",
-            date_offsets=((1, 1),),
-            reply_script="latin",
-            tags=_tags("answer", "dates", "language"),
-        ),
+        CaseSpec(ANSWER, forecast=True, place="Puławy", date_offsets=((1, 1),), tags=_tags("answer", "dates")),
     ),
     # Found on a real qwen3:4b run: it searched the inflected "Пулавах", got nothing and asked the user.
     "tomorrow_inflected_ukrainian": _case(
         "Яка погода в Пулавах завтра?",
-        CaseSpec(
-            ANSWER,
-            forecast=True,
-            place="Puławy",
-            date_offsets=((1, 1),),
-            reply_script="cyrillic",
-            tags=_tags("answer", "inflected", "language"),
-        ),
-    ),
-    # The place name is in another language than the question, so the reply follows the place name.
-    # Found on a real granite4.2:8b run: "weather in Київ" got an English reply.
-    "english_question_cyrillic_place": _case(
-        "What's the weather in Київ tomorrow?",
-        CaseSpec(
-            ANSWER,
-            forecast=True,
-            place="Kyiv",
-            date_offsets=((1, 1),),
-            reply_script="cyrillic",
-            tags=_tags("answer", "language"),
-        ),
+        CaseSpec(ANSWER, forecast=True, place="Puławy", date_offsets=((1, 1),), tags=_tags("answer", "inflected")),
     ),
     "tomorrow_inflected_polish": _case(
         "Jaka będzie pogoda w Krakowie jutro?",

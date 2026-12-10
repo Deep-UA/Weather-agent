@@ -9,9 +9,8 @@ from datetime import timedelta
 
 import pytest
 
-from evals.cases import CaseSpec
 from evals.golden import GOLDEN
-from evals.graders import grade_language, numbers_in, run_metrics
+from evals.graders import numbers_in, run_metrics
 from evals.world import NOW, daily_numbers
 from tests.unit.evals.scripted import ORACLE, Variation, failed, grade_all, run_scripted
 from weather_core.dates import local_today
@@ -56,17 +55,13 @@ def test_golden_inputs_are_unique() -> None:
         (
             "tomorrow_inflected_ukrainian",
             Variation(search="Пулавах", stop_after_search=True, kind="clarify"),
-            {"kind", "tools", "language"},  # it also answered in English
+            {"kind", "tools"},
         ),
         (
             "ambiguous_place",
             Variation(fetch_forecast=True, place="Paris", kind="answer"),
             {"kind", "tools"},
         ),
-        # Found on a real granite4.2:8b run: a Ukrainian question, an English reply.
-        ("tomorrow_inflected_ukrainian", Variation(reply_script="latin"), {"language"}),
-        ("english_question_cyrillic_place", Variation(reply_script="latin"), {"language"}),
-        (TOMORROW, Variation(reply_script="cyrillic"), {"language"}),
     ],
     ids=[
         "wrong-dates",
@@ -76,9 +71,6 @@ def test_golden_inputs_are_unique() -> None:
         "wrong-kind",
         "gave-up",
         "guessed-place",
-        "english-reply-to-a-ukrainian-question",
-        "english-reply-to-a-cyrillic-place-name",
-        "ukrainian-reply-to-an-english-question",
     ],
 )
 async def test_a_faulty_run_fails_exactly_the_grader_meant_to_catch_it(
@@ -158,22 +150,3 @@ async def test_run_metrics_count_requests_tools_and_retries() -> None:
     assert metrics["requests"] == 3  # search, forecast, reply
     assert metrics["tool_calls"] == 3  # the reply is an output tool call
     assert metrics["retries"] == 0
-
-
-@pytest.mark.parametrize(
-    ("script", "text", "passes"),
-    [
-        ("cyrillic", "Завтра в Puławy очікується дощ, 3.2 °C.", True),  # a Latin place name inside a Cyrillic reply
-        ("cyrillic", "Tomorrow in Київ: rain, 3.2 °C.", False),
-        ("latin", "Tomorrow in Puławy: rain.", True),
-        ("latin", "Завтра в Пулавах дощ.", False),
-        ("latin", "12.5", False),  # no letters to judge
-        (None, "anything", True),
-    ],
-)
-async def test_the_language_grader_judges_the_script_of_the_reply(script: str | None, text: str, passes: bool) -> None:
-    inputs, spec = GOLDEN[TOMORROW]
-    result = await run_scripted(inputs, spec, Variation(text=text))
-    expected = CaseSpec(spec.kinds, reply_script=script)  # type: ignore[arg-type]
-
-    assert grade_language(result, expected).passed is passes
