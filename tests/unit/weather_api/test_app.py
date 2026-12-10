@@ -336,6 +336,101 @@ async def test_each_finished_run_is_logged_with_its_time_kind_and_trace_id(caplo
     assert re.search(r"seconds=\d+\.\d ", lines[0])
 
 
+def run_lines(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [record.getMessage() for record in caplog.records if record.getMessage().startswith("run ")]
+
+
+async def test_the_question_is_logged_as_one_escaped_shortened_token(caplog: pytest.LogCaptureFixture) -> None:
+    question = "Weather in Puławy?\nINFO fake line trace=forged " + "x" * 400
+    with caplog.at_level(logging.INFO, logger=app_module.logger.name):
+        async with client_for(make_app()) as client:
+            await client.post("/chat", json={"message": question})
+
+    (line,) = run_lines(caplog)
+    assert "\n" not in line
+    assert 'question="Weather in Puławy?\\nINFO fake line trace=forged ' in line
+    assert "x" * app_module.LOGGED_QUESTION_CHARS not in line  # cut to the limit, which the prefix already uses up
+
+
+async def test_a_failed_run_logs_its_time_and_question(caplog: pytest.LogCaptureFixture) -> None:
+    async def crash(question: str, deps: AgentDeps, on_tool: Any) -> Reply:
+        on_tool("geo_search_location")
+        raise RuntimeError("ollama is not running")
+
+    with caplog.at_level(logging.INFO, logger=app_module.logger.name):
+        async with client_for(make_app(crash)) as client:
+            response = await client.post("/chat/stream", json={"message": "Rain in Lublin?"})
+
+    (line,) = run_lines(caplog)
+    assert line.startswith("run failed ")
+    assert re.search(r"seconds=\d+\.\d waited=\d+\.\d tool_calls=1 ", line)
+    assert f"trace={response.headers['x-trace-id']}" in line
+    assert 'question="Rain in Lublin?"' in line
+
+
+async def test_a_timed_out_run_logs_its_time_and_question(caplog: pytest.LogCaptureFixture) -> None:
+    import anyio
+
+    async def stalled(question: str, deps: AgentDeps, on_tool: Any) -> Reply:
+        await anyio.sleep(10)
+        return Reply(kind="answer", text="never")
+
+    with caplog.at_level(logging.INFO, logger=app_module.logger.name):
+        async with client_for(make_app(stalled, run_timeout=0.05)) as client:
+            response = await client.post("/chat/stream", json={"message": "Snow?"})
+
+    (line,) = run_lines(caplog)
+    trace_id = response.headers["x-trace-id"]
+    assert line.startswith("run timed out ")
+    assert re.search(r"seconds=0\.\d ", line)
+    assert f"trace={trace_id}" in line
+    assert 'question="Snow?"' in line
+
+
+async def test_a_rate_limited_request_is_logged_without_the_client(caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.INFO, logger=app_module.logger.name):
+        async with client_for(make_app(limiter=RateLimiter(1, 60.0))) as client:
+            await client.post("/chat", json={"message": "hi"})
+            response = await client.post("/chat", json={"message": "hi"})
+
+    assert response.status_code == 429
+    (line,) = [r.getMessage() for r in caplog.records if "request rejected" in r.getMessage()]
+    assert "rate limit" in line
+    assert "status=429" in line
+    assert "client" not in line  # no address in the log
+
+
+async def test_a_request_turned_away_because_the_queue_is_full_is_logged_with_its_question(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import anyio
+
+    release = anyio.Event()
+
+    async def blocked(question: str, deps: AgentDeps, on_tool: Any) -> Reply:
+        await release.wait()
+        return Reply(kind="answer", text="ok")
+
+    async def post(client: httpx2.AsyncClient, message: str) -> None:
+        await client.post("/chat", json={"message": message})
+
+    with caplog.at_level(logging.INFO, logger=app_module.logger.name):
+        async with (
+            client_for(make_app(blocked, limiter=RateLimiter(100, 60.0))) as client,
+            anyio.create_task_group() as group,
+        ):
+            for _ in range(MAX_PENDING_RUNS):
+                group.start_soon(post, client, "waiting")
+            await anyio.sleep(0.1)
+            await post(client, "one too many")
+            release.set()
+
+    (line,) = [r.getMessage() for r in caplog.records if "request rejected" in r.getMessage()]
+    assert "queue full" in line
+    assert "status=503" in line
+    assert 'question="one too many"' in line
+
+
 class FakeTranslator:
     def __init__(self, result: str | Exception = "Завтра 12 °C.") -> None:
         self.result = result
@@ -405,6 +500,87 @@ async def test_without_a_translator_a_ukrainian_question_is_left_to_the_agent() 
         await client.post("/chat", json=UKRAINIAN)
 
     assert seen[0].reply_in_english is False
+
+
+def recording_runner() -> tuple[Any, list[tuple[str, AgentDeps]]]:
+    """A runner that returns a fixed English reply and records the question text and deps it was given."""
+    seen: list[tuple[str, AgentDeps]] = []
+
+    async def run(question: str, deps: AgentDeps, on_tool: Any) -> Reply:
+        seen.append((question, deps))
+        return Reply(kind="answer", text="Tomorrow 12 °C.")
+
+    return run, seen
+
+
+@pytest.mark.parametrize(
+    ("payload", "translated"),
+    [
+        ({"message": "What's the weather now in Вінниця?"}, True),
+        ({"message": "What's the weather now?", "place": "Вінниця"}, True),
+        ({"message": "What's the weather now in Одеса?", "locale": "uk-UA"}, True),
+        ({"message": "What's the weather now?", "place": "Одеса", "locale": "uk"}, True),
+        ({"message": "What's the weather now in Одеса?", "locale": "en-US"}, False),
+        ({"message": "What's the weather now in Vinnytsia?", "locale": "uk-UA"}, False),
+        ({"message": "What's the weather now?", "place": "Vinnytsia"}, False),
+        ({"message": "Какая погода в Москве?", "locale": "uk-UA"}, False),  # Russian is never translated
+        ({"message": "What's the weather now?", "place": "Москва"}, False),
+    ],
+)
+async def test_the_translator_runs_when_any_field_says_ukrainian(payload: dict[str, str], translated: bool) -> None:
+    run, seen = recording_runner()
+    translator = FakeTranslator()
+
+    async with client_for(make_app(run, translator=translator)) as client:
+        response = await client.post("/chat", json=payload)
+
+    assert seen[0][1].reply_in_english is translated
+    assert translator.texts == (["Tomorrow 12 °C."] if translated else [])
+    assert response.json()["text"] == ("Завтра 12 °C." if translated else "Tomorrow 12 °C.")
+
+
+async def test_the_agent_is_told_the_picked_language() -> None:
+    run, seen = recording_runner()
+
+    async with client_for(make_app(run)) as client:
+        await client.post("/chat", json={"message": "What's the weather now?", "place": "Одеса", "locale": "uk-UA"})
+
+    assert seen[0][1].language == "uk"  # also without a translator, so the agent's own hint can use it
+
+
+@pytest.mark.parametrize(
+    ("payload", "question"),
+    [
+        # The Place field is added when the question doesn't name it...
+        ({"message": "Will it rain tomorrow?", "place": "Вінниця"}, "Will it rain tomorrow? (place: Вінниця)"),
+        ({"message": "Will it rain?", "place": "  Lublin "}, "Will it rain? (place: Lublin)"),
+        # ...and left out when it does (what the quick buttons send), whatever the letter case.
+        ({"message": "What's the weather now in Вінниця?", "place": "Вінниця"}, "What's the weather now in Вінниця?"),
+        ({"message": "weather in LUBLIN", "place": "Lublin"}, "weather in LUBLIN"),
+        ({"message": "Will it rain?", "place": ""}, "Will it rain?"),
+        ({"message": "Will it rain?"}, "Will it rain?"),
+    ],
+)
+async def test_the_place_field_is_added_to_the_question_only_when_missing(
+    payload: dict[str, str], question: str
+) -> None:
+    run, seen = recording_runner()
+
+    async with client_for(make_app(run)) as client:
+        await client.post("/chat", json=payload)
+
+    assert seen[0][0] == question
+
+
+async def test_an_oversized_place_or_locale_is_rejected_before_the_agent_runs() -> None:
+    run, seen = recording_runner()
+
+    async with client_for(make_app(run, limiter=RateLimiter(100, 60.0))) as client:
+        place = await client.post("/chat", json={"message": "hi", "place": "x" * 81})
+        locale = await client.post("/chat", json={"message": "hi", "locale": "x" * 36})
+
+    assert (place.status_code, locale.status_code) == (422, 422)
+    assert seen == []
 
 
 async def test_a_translation_failure_sends_the_english_reply_and_logs_it(caplog: pytest.LogCaptureFixture) -> None:

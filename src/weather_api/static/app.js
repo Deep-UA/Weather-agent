@@ -97,6 +97,8 @@ async function ask(question) {
   const request = {
     message: question,
     timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    locale: navigator.language,
+    ...(placeInput.value.trim() && { place: placeInput.value.trim() }),
     history: history.slice(-HISTORY_TURNS),
   };
   let replied = false;

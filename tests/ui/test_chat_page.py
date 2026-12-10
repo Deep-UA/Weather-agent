@@ -165,7 +165,12 @@ def test_the_live_source_posts_the_question_timezone_and_history(page: Page) -> 
     ask(page, "Second question")
     expect(page.get_by_test_id("message-agent")).to_have_count(2)
 
-    assert requests[0] == {"message": "First question", "timezone": "Europe/Warsaw", "history": []}
+    assert requests[0] == {
+        "message": "First question",
+        "timezone": "Europe/Warsaw",
+        "locale": "en-US",
+        "history": [],
+    }
     assert requests[1]["history"] == [
         {"role": "user", "text": "First question"},
         {"role": "assistant", "text": "Reply 1."},

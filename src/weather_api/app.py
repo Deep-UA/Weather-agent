@@ -29,7 +29,7 @@ from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from weather_agent.agent import AgentDeps, Reply, ask, build_agent, detect_language
+from weather_agent.agent import AgentDeps, Reply, ask, build_agent, pick_language
 from weather_agent.model import build_model, get_profile
 from weather_api.translation import (
     TranslationError,
@@ -48,6 +48,8 @@ logger.setLevel(logging.INFO)  # one line per finished run; uvicorn leaves appli
 STATIC = Path(__file__).parent / "static"
 ATTRIBUTION = "Weather data by Open-Meteo.com. Location data based on GeoNames."
 MAX_MESSAGE_CHARS = 500
+MAX_PLACE_CHARS = 80
+MAX_LOCALE_CHARS = 35
 MAX_HISTORY_TURNS = 10
 MAX_HISTORY_CHARS = 2000
 RATE_LIMIT = 10  # requests per client per window
@@ -56,6 +58,7 @@ MAX_CONCURRENT_RUNS = 1  # a local model runs one question at a time
 MAX_PENDING_RUNS = 4  # running plus waiting for the slot; more are turned away with a 503
 RUN_TIMEOUT_SECONDS = 300.0  # per run, not counting the wait; the slowest local model needs about 160 s
 MAX_TRACKED_CLIENTS = 1024  # past this, the limiter forgets clients whose window has passed
+LOGGED_QUESTION_CHARS = 200  # how much of a question goes into the log
 
 
 class Turn(BaseModel):
@@ -65,6 +68,8 @@ class Turn(BaseModel):
 
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=MAX_MESSAGE_CHARS)
+    place: str | None = Field(default=None, max_length=MAX_PLACE_CHARS)  # the page's Place field, when filled
+    locale: str | None = Field(default=None, max_length=MAX_LOCALE_CHARS)  # the browser's language, e.g. "uk-UA"
     timezone: str = Field(default="UTC", max_length=64)
     # Accepted and capped, not used yet: whether the agent sees earlier turns is still open (plan, Q4).
     history: list[Turn] = Field(default_factory=list, max_length=MAX_HISTORY_TURNS)
@@ -104,6 +109,19 @@ class RateLimiter:
         idle = [client for client, hits in self._seen.items() if not hits or now - hits[-1] >= self._window]
         for client in idle:
             del self._seen[client]
+
+
+def logged(question: str) -> str:
+    """The question as one quoted, escaped, shortened token: a newline in it can't forge a log line."""
+    return json.dumps(question[:LOGGED_QUESTION_CHARS], ensure_ascii=False)
+
+
+def with_place(body: ChatRequest) -> str:
+    """The question for the agent: the Place field is added when the question doesn't already name it."""
+    place = (body.place or "").strip()
+    if not place or place.casefold() in body.message.casefold():
+        return body.message
+    return f"{body.message} (place: {place})"
 
 
 def create_app(
@@ -149,22 +167,31 @@ def create_app(
     def guard(request: Request) -> str:
         client = request.client.host if request.client else "unknown"
         if not limiter.allow(client):
+            logger.warning("request rejected: rate limit status=429")
             raise HTTPException(429, "Too many requests. Please wait a minute.")
         return uuid.uuid4().hex
 
     TraceId = Annotated[str, Depends(guard)]
 
-    async def run_agent(request: Request, body: ChatRequest, on_tool: Callable[[str], None], english: bool) -> Reply:
+    async def run_agent(
+        request: Request,
+        body: ChatRequest,
+        on_tool: Callable[[str], None],
+        english: bool,
+        language: Literal["uk", "ru"] | None,
+    ) -> Reply:
         deps = AgentDeps(
             provider=request.app.state.provider,
             now=clock(),
             timezone=resolve_timezone(body.timezone),
             reply_in_english=english,
+            language=language,
         )
+        question = with_place(body)
         if run is not None:
-            reply: Reply = await run(body.message, deps, on_tool)  # type: ignore[misc]
+            reply: Reply = await run(question, deps, on_tool)  # type: ignore[misc]
             return reply
-        result = await ask(request.app.state.agent, body.message, deps, on_tool=on_tool)
+        result = await ask(request.app.state.agent, question, deps, on_tool=on_tool)
         return result.reply
 
     async def to_ukrainian(service: Translator, reply: Reply, trace_id: str) -> Reply:
@@ -179,8 +206,11 @@ def create_app(
             return reply
         return reply.model_copy(update={"text": text})
 
-    def admit() -> None:
+    def admit(body: ChatRequest) -> None:
         if pending >= MAX_PENDING_RUNS:
+            logger.warning(
+                "request rejected: queue full status=503 pending=%d question=%s", pending, logged(body.message)
+            )
             raise HTTPException(503, "The service is busy. Please try again in a minute.")
 
     async def execute(request: Request, body: ChatRequest, on_tool: Callable[[str], None], trace_id: str) -> Reply:
@@ -188,7 +218,8 @@ def create_app(
         nonlocal pending
         pending += 1
         tool_calls = 0
-        active = translator if detect_language(body.message) == "uk" else None
+        language = pick_language(body.message, body.place, body.locale)
+        active = translator if language == "uk" else None
 
         def count_tool(name: str) -> None:
             nonlocal tool_calls
@@ -196,21 +227,44 @@ def create_app(
             on_tool(name)
 
         queued = time.perf_counter()
+        started: float | None = None
+        outcome = "failed"
         try:
             async with slots, asyncio.timeout(run_timeout):
                 started = time.perf_counter()
-                reply = await run_agent(request, body, count_tool, active is not None)
+                reply = await run_agent(request, body, count_tool, active is not None, language)
                 finished = time.perf_counter()
+                outcome = "finished"
+        except TimeoutError:
+            outcome = "timed out"
+            raise
+        except asyncio.CancelledError:
+            outcome = "cancelled"  # the client left (Stop) before the run ended
+            raise
         finally:
             pending -= 1
+            if outcome != "finished":
+                ended = time.perf_counter()
+                began = started if started is not None else ended
+                logger.warning(
+                    "run %s model=%s seconds=%.1f waited=%.1f tool_calls=%d trace=%s question=%s",
+                    outcome,
+                    model_name,
+                    ended - began,
+                    began - queued,
+                    tool_calls,
+                    trace_id,
+                    logged(body.message),
+                )
         logger.info(
-            "run finished kind=%s model=%s seconds=%.1f waited=%.1f tool_calls=%d trace=%s",
+            "run finished kind=%s model=%s seconds=%.1f waited=%.1f tool_calls=%d trace=%s question=%s",
             reply.kind,
             model_name,
             finished - started,
             started - queued,
             tool_calls,
             trace_id,
+            logged(body.message),
         )
         return reply if active is None else await to_ukrainian(active, reply, trace_id)
 
@@ -220,7 +274,7 @@ def create_app(
 
     @app.post("/chat")
     async def chat(request: Request, body: ChatRequest, trace_id: TraceId) -> ChatResponse:
-        admit()
+        admit(body)
         try:
             reply = await execute(request, body, lambda _name: None, trace_id)
         except TimeoutError:
@@ -233,7 +287,7 @@ def create_app(
 
     @app.post("/chat/stream")
     async def chat_stream(request: Request, body: ChatRequest, trace_id: TraceId) -> StreamingResponse:
-        admit()
+        admit(body)
 
         def frame(event: str, data: dict[str, object]) -> str:
             return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"

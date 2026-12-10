@@ -81,7 +81,24 @@ def detect_language(question: str) -> Literal["uk", "ru"] | None:
     return None
 
 
-def reply_language_hint(question: str) -> str | None:
+def pick_language(question: str, place: str | None = None, locale: str | None = None) -> Literal["uk", "ru"] | None:
+    """The reply language from every field the user filled in.
+
+    The place field comes first, then the question: a Ukrainian place name in an English question means a
+    Ukrainian reply. Cyrillic text neither can place ("Одеса" has no letter only Ukrainian uses) falls back to
+    the browser's locale, when that is Ukrainian. Latin text never does: "Vinnytsia" in an English question
+    stays English.
+    """
+    for text in (place, question):
+        if text and (language := detect_language(text)):
+            return language
+    cyrillic = any("\u0400" <= char <= "\u04ff" for char in f"{place or ''}{question}")
+    if cyrillic and locale and locale.casefold().startswith("uk"):
+        return "uk"
+    return None
+
+
+def reply_language_hint(question: str, language: Literal["uk", "ru"] | None = None) -> str | None:
     """A short reminder of the reply language when the question is clearly Ukrainian or Russian, else None.
 
     Small local models follow a system-prompt rule about the reply language poorly: with English
@@ -90,7 +107,9 @@ def reply_language_hint(question: str) -> str | None:
     (a lone "Варшава", or a short question with no telltale letter or word) gets no hint: a general cue like
     "answer in the language of these words" made the model guess Russian or ignore it.
     """
-    return {"uk": "Відповідай українською.", "ru": "Отвечай по-русски."}.get(detect_language(question) or "")
+    return {"uk": "Відповідай українською.", "ru": "Отвечай по-русски."}.get(
+        language or detect_language(question) or ""
+    )
 
 
 type ReplyKind = Literal["answer", "clarify", "refuse", "limit", "error"]
@@ -116,6 +135,7 @@ class AgentDeps:
     now: datetime  # aware; from the injected clock
     timezone: str  # the user's IANA timezone, already checked with `resolve_timezone`
     reply_in_english: bool = False  # set when a translator turns the reply into the user's language afterwards
+    language: Literal["uk", "ru"] | None = None  # picked from all the user's fields; else judged from the question
 
 
 @dataclass(frozen=True)
@@ -209,7 +229,7 @@ async def ask(
 
     with capture_run_messages() as messages:
         try:
-            hint = None if deps.reply_in_english else reply_language_hint(question)
+            hint = None if deps.reply_in_english else reply_language_hint(question, deps.language)
             prompt = question if hint is None else f"{question}\n\n({hint})"
             async with agent.iter(prompt, deps=deps, usage_limits=USAGE_LIMITS) as run:
                 async for node in run:
