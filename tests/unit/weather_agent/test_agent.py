@@ -4,11 +4,19 @@ from collections.abc import Callable
 from datetime import UTC, date, datetime
 
 import pytest
-from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart, ToolReturnPart
+from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, ToolCallPart, ToolReturnPart, UserPromptPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from tests.support.fakes import FIXTURE_DAY, PULAWY, FakeWeatherProvider
-from weather_agent.agent import INSTRUCTIONS, AgentDeps, AgentResult, ToolFailure, ask, build_agent
+from weather_agent.agent import (
+    INSTRUCTIONS,
+    AgentDeps,
+    AgentResult,
+    ToolFailure,
+    ask,
+    build_agent,
+    reply_language_hint,
+)
 from weather_agent.model import HAIKU, ModelProfile
 from weather_core.errors import DateOutOfRangeError, RateLimitedError, UpstreamUnavailableError
 from weather_core.models import Forecast
@@ -96,6 +104,38 @@ async def test_instructions_end_with_the_users_local_date() -> None:
     assert instructions.rstrip().endswith("The user's local date is Wednesday 2026-12-09 (timezone Asia/Tokyo).")
 
 
+@pytest.mark.parametrize(
+    ("reply_in_english", "present", "absent"),
+    [
+        (False, "Write the reply in the language of the user's question.", "Write the reply in English"),
+        (True, "Write the reply in English, whatever language the question is in.", "language of the user's question"),
+    ],
+)
+async def test_exactly_one_reply_language_rule_is_sent(reply_in_english: bool, present: str, absent: str) -> None:
+    seen: list[AgentInfo] = []
+    deps = AgentDeps(provider=FakeWeatherProvider(), now=FIXTURE_DAY, timezone="UTC", reply_in_english=reply_in_english)
+
+    await run_agent(scripted(reply("refuse", "Not weather."), seen=seen), deps)
+
+    instructions = seen[0].instructions or ""
+    assert present in instructions
+    assert absent not in instructions
+
+
+async def test_no_language_hint_is_added_when_a_translator_will_write_the_reply() -> None:
+    prompts: list[str] = []
+
+    def script(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        first = next(message for message in messages if isinstance(message, ModelRequest))
+        prompts.append(next(str(part.content) for part in first.parts if isinstance(part, UserPromptPart)))
+        return ModelResponse(parts=[reply("refuse", "Not weather.")])
+
+    deps = AgentDeps(provider=FakeWeatherProvider(), now=FIXTURE_DAY, timezone="UTC", reply_in_english=True)
+    await ask(build_agent(FunctionModel(script), HAIKU), "Яка погода в Пулавах завтра?", deps)
+
+    assert prompts == ["Яка погода в Пулавах завтра?"]  # no "(Відповідай українською.)" next to "reply in English"
+
+
 async def test_wrong_arguments_go_back_to_the_model_with_the_error_message() -> None:
     error = DateOutOfRangeError("Forecasts cover at most 16 days ahead; 2027-01-01 is too far.")
     provider = FakeWeatherProvider(error=error)
@@ -144,3 +184,43 @@ async def test_the_reply_is_requested_as_an_output_tool_by_default() -> None:
     assert [tool.name for tool in seen[0].output_tools] == ["final_reply"]
     schema = seen[0].output_tools[0].parameters_json_schema
     assert schema["$defs"]["ReplyKind"]["enum"] == ["answer", "clarify", "refuse", "limit", "error"]
+
+
+@pytest.mark.parametrize(
+    ("question", "hint"),
+    [
+        ("Яка погода в Пулавах завтра?", "Відповідай українською."),
+        ("What's the weather in Київ tomorrow?", "Відповідай українською."),
+        ("Какая погода в Москве завтра?", "Отвечай по-русски."),
+        ("What's the weather in Варшава tomorrow?", None),  # Ukrainian, Russian or Bulgarian: no guess
+        ("Яка погода будет в Москве, какая?", None),  # both languages in it: no guess
+        ("What's the weather in Puławy tomorrow?", None),
+        ("Jaka będzie pogoda w Krakowie jutro?", None),
+        ("", None),
+    ],
+)
+def test_the_reply_language_hint_is_given_only_when_the_language_is_clear(question: str, hint: str | None) -> None:
+    assert reply_language_hint(question) == hint
+
+
+async def _prompt_sent_for(question: str) -> str:
+    prompts: list[str] = []
+
+    def script(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        first = next(message for message in messages if isinstance(message, ModelRequest))
+        prompts.append(next(str(part.content) for part in first.parts if isinstance(part, UserPromptPart)))
+        return ModelResponse(parts=[reply("refuse", "Not weather.")])
+
+    await ask(build_agent(FunctionModel(script), HAIKU), question, deps_for(FakeWeatherProvider()))
+    return prompts[0]
+
+
+async def test_the_hint_goes_into_the_prompt_next_to_the_question() -> None:
+    assert (
+        await _prompt_sent_for("Яка погода в Пулавах завтра?")
+        == "Яка погода в Пулавах завтра?\n\n(Відповідай українською.)"
+    )
+
+
+async def test_a_question_without_a_hint_is_sent_unchanged() -> None:
+    assert await _prompt_sent_for("Weather in Warsaw?") == "Weather in Warsaw?"

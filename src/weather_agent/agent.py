@@ -4,6 +4,7 @@ The reply's `kind` lets tests check behaviour exactly (answer, clarify, refuse, 
 grounding checks come from the tool results in the run's messages, never from what the model reports.
 """
 
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -50,7 +51,7 @@ How to work:
 - Work out the dates from the user's local date given below. Dates passed to weather_get_forecast are
   local dates at the place.
 - Every number in your answer must come from a tool result. Name the place you used.
-- Reply in the user's language, in plain text without Markdown.
+- Write the reply in plain text without Markdown.
 
 Kinds of reply:
 - answer: you have the weather data the user asked for.
@@ -59,6 +60,38 @@ Kinds of reply:
 - limit: the data can't cover it, for example a date more than 16 days ahead or before 1940.
 - error: the weather service failed; say fresh data is unavailable right now.
 """
+
+# What tells Ukrainian and Russian apart: letters only one of them uses, and a few common words.
+UKRAINIAN_LETTERS = frozenset("іїєґІЇЄҐ")
+RUSSIAN_LETTERS = frozenset("ыэъёЫЭЪЁ")
+UKRAINIAN_WORDS = frozenset({"яка", "який", "яке", "які", "чи", "сьогодні", "буде", "тиждень", "вихідні", "мені"})
+RUSSIAN_WORDS = frozenset({"какая", "какой", "какое", "какие", "будет", "сегодня", "неделя", "выходные", "мне"})
+
+
+def detect_language(question: str) -> Literal["uk", "ru"] | None:
+    """ "uk" or "ru" when the question is clearly Ukrainian or Russian, else None (including text with both)."""
+    letters = set(question)
+    words = set(re.findall(r"\w+", question.casefold()))
+    ukrainian = bool(letters & UKRAINIAN_LETTERS or words & UKRAINIAN_WORDS)
+    russian = bool(letters & RUSSIAN_LETTERS or words & RUSSIAN_WORDS)
+    if ukrainian and not russian:
+        return "uk"
+    if russian and not ukrainian:
+        return "ru"
+    return None
+
+
+def reply_language_hint(question: str) -> str | None:
+    """A short reminder of the reply language when the question is clearly Ukrainian or Russian, else None.
+
+    Small local models follow a system-prompt rule about the reply language poorly: with English
+    instructions and English tool results they answer in English. A cue next to the question works, so code
+    picks it. It is written in the language it asks for, as models follow that best. Text it can't tell
+    (a lone "Варшава", or a short question with no telltale letter or word) gets no hint: a general cue like
+    "answer in the language of these words" made the model guess Russian or ignore it.
+    """
+    return {"uk": "Відповідай українською.", "ru": "Отвечай по-русски."}.get(detect_language(question) or "")
+
 
 type ReplyKind = Literal["answer", "clarify", "refuse", "limit", "error"]
 
@@ -82,6 +115,7 @@ class AgentDeps:
     provider: WeatherProvider
     now: datetime  # aware; from the injected clock
     timezone: str  # the user's IANA timezone, already checked with `resolve_timezone`
+    reply_in_english: bool = False  # set when a translator turns the reply into the user's language afterwards
 
 
 @dataclass(frozen=True)
@@ -108,8 +142,18 @@ def build_agent(model: Model, profile: ModelProfile) -> Agent[AgentDeps, Reply]:
         retries=1,
     )
 
-    # Registered after the static instructions, so the part that changes daily comes last and the rest
-    # of the prompt stays cacheable.
+    # Registered after the static instructions, so the parts that change come last and the rest of the
+    # prompt stays cacheable. The date goes last.
+    @agent.instructions
+    def reply_language(ctx: RunContext[AgentDeps]) -> str:
+        if ctx.deps.reply_in_english:
+            return "Write the reply in English, whatever language the question is in."
+        return (
+            "Write the reply in the language of the user's question. Exception: if the place name is written in "
+            "another language than the rest of the question, write the whole reply in the language of the place "
+            'name. Example: "What\'s the weather in Київ tomorrow?" gets a reply in Ukrainian.'
+        )
+
     @agent.instructions
     def users_date(ctx: RunContext[AgentDeps]) -> str:
         today = local_today(ctx.deps.now, ctx.deps.timezone)
@@ -165,7 +209,9 @@ async def ask(
 
     with capture_run_messages() as messages:
         try:
-            async with agent.iter(question, deps=deps, usage_limits=USAGE_LIMITS) as run:
+            hint = None if deps.reply_in_english else reply_language_hint(question)
+            prompt = question if hint is None else f"{question}\n\n({hint})"
+            async with agent.iter(prompt, deps=deps, usage_limits=USAGE_LIMITS) as run:
                 async for node in run:
                     if on_tool and Agent.is_call_tools_node(node):
                         for part in node.model_response.parts:

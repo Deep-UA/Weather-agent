@@ -1,5 +1,7 @@
 """The mock is test infrastructure; it gets tests of its own, like the graders will."""
 
+import json
+
 import httpx2
 import pytest
 
@@ -43,3 +45,16 @@ def test_uncalled_route_is_reported() -> None:
 
     with pytest.raises(AssertionError, match="never called"):
         mock.assert_all_called()
+
+
+async def test_post_routes_match_by_method_and_expose_the_request_body() -> None:
+    mock = MockHTTP()
+    route = mock.post("https://x.test/a", json_reply(200, body={"ok": True}))
+
+    async with mock.client() as client:
+        response = await client.post("https://x.test/a", json={"n": 1})
+        with pytest.raises(UnmockedRequestError):
+            await client.get("https://x.test/a")
+
+    assert response.json() == {"ok": True}
+    assert json.loads(route.calls[0].content) == {"n": 1}
