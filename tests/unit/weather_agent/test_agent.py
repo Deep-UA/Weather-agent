@@ -10,6 +10,7 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 from tests.support.fakes import FIXTURE_DAY, PULAWY, FakeWeatherProvider
 from weather_agent.agent import (
     INSTRUCTIONS,
+    USAGE_LIMITS,
     AgentDeps,
     AgentResult,
     ToolFailure,
@@ -171,7 +172,8 @@ async def test_a_model_that_never_finishes_hits_the_step_cap_and_gets_an_error_r
     result = await run_agent(scripted(SEARCH), deps_for(provider))  # searches forever
 
     assert result.reply.kind == "error"
-    assert 0 < len(provider.searches) <= 4  # the tool-call cap, not a runaway loop
+    assert USAGE_LIMITS.tool_calls_limit is not None
+    assert 0 < len(provider.searches) <= USAGE_LIMITS.tool_calls_limit  # the cap, not a runaway loop
     assert result.messages  # the partial transcript is kept for diagnosis
 
 
@@ -224,3 +226,17 @@ async def test_the_hint_goes_into_the_prompt_next_to_the_question() -> None:
 
 async def test_a_question_without_a_hint_is_sent_unchanged() -> None:
     assert await _prompt_sent_for("Weather in Warsaw?") == "Weather in Warsaw?"
+
+
+async def test_two_failed_searches_still_leave_room_for_the_forecast_and_the_reply() -> None:
+    provider = FakeWeatherProvider()
+    nothing = ToolCallPart("geo_search_location", {"query": "Пулави"})
+    other_spelling = ToolCallPart("geo_search_location", {"query": "Pulavy"})
+
+    result = await run_agent(
+        scripted(nothing, other_spelling, SEARCH, FORECAST, reply("answer", "Overcast, -1 to 2 °C.")),
+        deps_for(provider),
+    )
+
+    assert result.reply.kind == "answer"
+    assert provider.searches == ["Пулави", "Pulavy", "Puławy"]
