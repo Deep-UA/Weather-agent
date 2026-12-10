@@ -37,6 +37,7 @@ from weather_core.open_meteo import OpenMeteoProvider
 from weather_core.provider import WeatherProvider
 
 logger = logging.getLogger(__name__)
+logger.setLevel(logging.INFO)  # one line per finished run; uvicorn leaves application loggers unconfigured
 
 STATIC = Path(__file__).parent / "static"
 ATTRIBUTION = "Weather data by Open-Meteo.com. Location data based on GeoNames."
@@ -113,12 +114,17 @@ def create_app(
     slots = asyncio.Semaphore(MAX_CONCURRENT_RUNS)
     pending = 0
 
+    model_name = "scripted"
+
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        nonlocal model_name
+        logging.basicConfig(format="%(asctime)s %(levelname)s %(name)s: %(message)s", level=logging.WARNING)
         client = httpx2.AsyncClient()
         app.state.provider = provider or CachedWeatherProvider(OpenMeteoProvider(client))
         if run is None:
             profile = get_profile()
+            model_name = profile.name
             app.state.agent = build_agent(build_model(profile), profile)
         try:
             yield
@@ -147,15 +153,35 @@ def create_app(
         if pending >= MAX_PENDING_RUNS:
             raise HTTPException(503, "The service is busy. Please try again in a minute.")
 
-    async def execute(request: Request, body: ChatRequest, on_tool: Callable[[str], None]) -> Reply:
+    async def execute(request: Request, body: ChatRequest, on_tool: Callable[[str], None], trace_id: str) -> Reply:
         """Wait for the model's slot, then run the agent with a time limit (the wait doesn't count)."""
         nonlocal pending
         pending += 1
+        tool_calls = 0
+
+        def count_tool(name: str) -> None:
+            nonlocal tool_calls
+            tool_calls += 1
+            on_tool(name)
+
+        queued = time.perf_counter()
         try:
             async with slots, asyncio.timeout(run_timeout):
-                return await run_agent(request, body, on_tool)
+                started = time.perf_counter()
+                reply = await run_agent(request, body, count_tool)
+                finished = time.perf_counter()
         finally:
             pending -= 1
+        logger.info(
+            "run finished kind=%s model=%s seconds=%.1f waited=%.1f tool_calls=%d trace=%s",
+            reply.kind,
+            model_name,
+            finished - started,
+            started - queued,
+            tool_calls,
+            trace_id,
+        )
+        return reply
 
     @app.get("/health")
     async def health() -> dict[str, str]:
@@ -165,7 +191,7 @@ def create_app(
     async def chat(request: Request, body: ChatRequest, trace_id: TraceId) -> ChatResponse:
         admit()
         try:
-            reply = await execute(request, body, lambda _name: None)
+            reply = await execute(request, body, lambda _name: None, trace_id)
         except TimeoutError:
             logger.warning("agent run timed out (trace %s)", trace_id)
             raise HTTPException(504, "The model took too long. Please try again.") from None
@@ -186,7 +212,9 @@ def create_app(
 
             async def work() -> None:
                 try:
-                    reply = await execute(request, body, lambda name: queue.put_nowait(frame("tool", {"name": name})))
+                    reply = await execute(
+                        request, body, lambda name: queue.put_nowait(frame("tool", {"name": name})), trace_id
+                    )
                     queue.put_nowait(frame("reply", {"kind": reply.kind, "text": reply.text, "trace_id": trace_id}))
                 except TimeoutError:
                     logger.warning("agent run timed out (trace %s)", trace_id)

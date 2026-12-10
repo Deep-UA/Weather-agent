@@ -2,6 +2,7 @@
 
 import json
 import logging
+import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -318,3 +319,17 @@ def test_the_rate_limiter_forgets_idle_clients(monkeypatch: pytest.MonkeyPatch) 
     limiter.allow("e")
 
     assert sorted(limiter._seen) == ["d", "e"]
+
+
+async def test_each_finished_run_is_logged_with_its_time_kind_and_trace_id(caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.INFO, logger=app_module.logger.name):
+        async with client_for(make_app()) as client:
+            response = await client.post("/chat/stream", json={"message": "hi"})
+
+    trace_id = response.headers["x-trace-id"]
+    lines = [record.getMessage() for record in caplog.records if "run finished" in record.getMessage()]
+    assert len(lines) == 1
+    assert "kind=answer" in lines[0]
+    assert "tool_calls=2" in lines[0]
+    assert f"trace={trace_id}" in lines[0]
+    assert re.search(r"seconds=\d+\.\d ", lines[0])
