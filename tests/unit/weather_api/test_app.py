@@ -520,14 +520,18 @@ def recording_runner() -> tuple[Any, list[tuple[str, AgentDeps]]]:
         ({"message": "What's the weather now?", "place": "Вінниця"}, True),
         ({"message": "What's the weather now in Одеса?", "locale": "uk-UA"}, True),
         ({"message": "What's the weather now?", "place": "Одеса", "locale": "uk"}, True),
-        ({"message": "What's the weather now in Одеса?", "locale": "en-US"}, False),
+        (
+            {"message": "What's the weather now in Одеса?", "locale": "en-US"},
+            True,
+        ),  # no telltale letter: still Cyrillic
         ({"message": "What's the weather now in Vinnytsia?", "locale": "uk-UA"}, False),
         ({"message": "What's the weather now?", "place": "Vinnytsia"}, False),
-        ({"message": "Какая погода в Москве?", "locale": "uk-UA"}, False),  # Russian is never translated
-        ({"message": "What's the weather now?", "place": "Москва"}, False),
+        ({"message": "Какая погода в Москве?", "locale": "uk-UA"}, True),  # any Cyrillic: Russian too
+        ({"message": "What's the weather now?", "place": "Москва"}, True),
+        ({"message": "Pogoda w Lublinie jutro?", "locale": "uk-UA"}, False),
     ],
 )
-async def test_the_translator_runs_when_any_field_says_ukrainian(payload: dict[str, str], translated: bool) -> None:
+async def test_the_translator_runs_when_any_field_has_cyrillic(payload: dict[str, str], translated: bool) -> None:
     run, seen = recording_runner()
     translator = FakeTranslator()
 

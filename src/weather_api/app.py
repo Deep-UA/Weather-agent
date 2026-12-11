@@ -29,7 +29,7 @@ from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from weather_agent.agent import AgentDeps, Reply, ask, build_agent, pick_language
+from weather_agent.agent import AgentDeps, Reply, ask, build_agent, has_cyrillic, pick_language
 from weather_agent.model import build_model, get_profile
 from weather_api.translation import (
     TranslationError,
@@ -136,7 +136,8 @@ def create_app(
 ) -> FastAPI:
     """Build the service. Tests pass a scripted agent runner, a fake provider and a fixed clock.
 
-    A question in Ukrainian is answered in English by the agent and translated by `translator`. Without one,
+    Cyrillic in the Place or Question field (Ukrainian or not) gets an English answer from the agent, translated
+    into Ukrainian by `translator`. Without one,
     `DEEPL_API_KEY` (environment or `.env`) turns on DeepL (only for the real agent); with neither, the agent
     answers in the user's language itself.
     """
@@ -221,7 +222,7 @@ def create_app(
         pending += 1
         tool_calls = 0
         language = pick_language(body.message, body.place, body.locale)
-        active = translator if language == "uk" else None
+        active = translator if has_cyrillic(body.message, body.place) else None
 
         def count_tool(name: str) -> None:
             nonlocal tool_calls

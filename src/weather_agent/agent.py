@@ -82,6 +82,11 @@ def detect_language(question: str) -> Literal["uk", "ru"] | None:
     return None
 
 
+def has_cyrillic(*texts: str | None) -> bool:
+    """Whether any of the texts (the Place or Question field, say) has a Cyrillic letter."""
+    return any("\u0400" <= char <= "\u04ff" for text in texts if text for char in text)
+
+
 def pick_language(question: str, place: str | None = None, locale: str | None = None) -> Literal["uk", "ru"] | None:
     """The reply language from every field the user filled in.
 
@@ -93,8 +98,7 @@ def pick_language(question: str, place: str | None = None, locale: str | None = 
     for text in (place, question):
         if text and (language := detect_language(text)):
             return language
-    cyrillic = any("\u0400" <= char <= "\u04ff" for char in f"{place or ''}{question}")
-    if cyrillic and locale and locale.casefold().startswith("uk"):
+    if has_cyrillic(place, question) and locale and locale.casefold().startswith("uk"):
         return "uk"
     return None
 

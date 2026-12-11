@@ -16,6 +16,7 @@ from weather_agent.agent import (
     ToolFailure,
     ask,
     build_agent,
+    has_cyrillic,
     reply_language_hint,
 )
 from weather_agent.model import HAIKU, ModelProfile
@@ -240,3 +241,18 @@ async def test_two_failed_searches_still_leave_room_for_the_forecast_and_the_rep
 
     assert result.reply.kind == "answer"
     assert provider.searches == ["Пулави", "Pulavy", "Puławy"]
+
+
+@pytest.mark.parametrize(
+    ("texts", "expected"),
+    [
+        (("What's the weather in Київ?", None), True),
+        (("Will it rain?", "Москва"), True),
+        (("Одеса", ""), True),
+        (("What's the weather in Puławy?", "Vinnytsia"), False),
+        (("", None), False),
+        ((), False),
+    ],
+)
+def test_has_cyrillic_looks_at_every_field(texts: tuple[str | None, ...], expected: bool) -> None:
+    assert has_cyrillic(*texts) is expected
