@@ -33,9 +33,10 @@ from weather_core.errors import InvalidRequestError, WeatherError
 from weather_core.models import Forecast, Units
 from weather_core.provider import WeatherProvider
 
-# A normal answer takes three requests: search, forecast, reply. The rest is room for one clarification
-# or one corrected tool call.
-USAGE_LIMITS = UsageLimits(request_limit=5, tool_calls_limit=4)
+# A normal answer takes three requests: search, forecast, reply. The rest is room for a clarification or
+# corrected tool calls. A name in another alphabet ("Пулави") matches nothing, and a small model may need
+# two more searches (another spelling, then the right one) before the forecast; with room for one it gave up.
+USAGE_LIMITS = UsageLimits(request_limit=7, tool_calls_limit=6)
 
 TOOL_NAMES = frozenset({"geo_search_location", "weather_get_forecast"})
 
