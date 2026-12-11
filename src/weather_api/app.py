@@ -29,7 +29,7 @@ from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from weather_agent.agent import AgentDeps, Reply, ask, build_agent, pick_language
+from weather_agent.agent import AgentDeps, Reply, ask, build_agent, has_cyrillic, pick_language
 from weather_agent.model import build_model, get_profile
 from weather_api.translation import (
     TranslationError,
@@ -136,7 +136,8 @@ def create_app(
 ) -> FastAPI:
     """Build the service. Tests pass a scripted agent runner, a fake provider and a fixed clock.
 
-    A question in Ukrainian is answered in English by the agent and translated by `translator`. Without one,
+    Cyrillic in the Place or Question field (Ukrainian or not) gets an English answer from the agent, translated
+    into Ukrainian by `translator`. Without one,
     `DEEPL_API_KEY` (environment or `.env`) turns on DeepL (only for the real agent); with neither, the agent
     answers in the user's language itself.
     """
@@ -196,6 +197,7 @@ def create_app(
 
     async def to_ukrainian(service: Translator, reply: Reply, trace_id: str) -> Reply:
         """The reply in Ukrainian, or the English one when the translation fails or loses a number."""
+        began = time.perf_counter()
         try:
             text = await service.to_ukrainian(reply.text)
         except TranslationError as error:
@@ -204,6 +206,7 @@ def create_app(
         if not numbers_preserved(reply.text, text):
             logger.warning("translation lost a number, sending English (trace %s)", trace_id)
             return reply
+        logger.info("translation ok seconds=%.1f trace=%s", time.perf_counter() - began, trace_id)
         return reply.model_copy(update={"text": text})
 
     def admit(body: ChatRequest) -> None:
@@ -219,7 +222,7 @@ def create_app(
         pending += 1
         tool_calls = 0
         language = pick_language(body.message, body.place, body.locale)
-        active = translator if language == "uk" else None
+        active = translator if has_cyrillic(body.message, body.place) else None
 
         def count_tool(name: str) -> None:
             nonlocal tool_calls
@@ -247,9 +250,10 @@ def create_app(
                 ended = time.perf_counter()
                 began = started if started is not None else ended
                 logger.warning(
-                    "run %s model=%s seconds=%.1f waited=%.1f tool_calls=%d trace=%s question=%s",
+                    "run %s model=%s language=%s seconds=%.1f waited=%.1f tool_calls=%d trace=%s question=%s",
                     outcome,
                     model_name,
+                    language or "-",
                     ended - began,
                     began - queued,
                     tool_calls,
@@ -257,9 +261,10 @@ def create_app(
                     logged(body.message),
                 )
         logger.info(
-            "run finished kind=%s model=%s seconds=%.1f waited=%.1f tool_calls=%d trace=%s question=%s",
+            "run finished kind=%s model=%s language=%s seconds=%.1f waited=%.1f tool_calls=%d trace=%s question=%s",
             reply.kind,
             model_name,
+            language or "-",
             finished - started,
             started - queued,
             tool_calls,

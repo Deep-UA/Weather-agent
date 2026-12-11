@@ -33,9 +33,10 @@ from weather_core.errors import InvalidRequestError, WeatherError
 from weather_core.models import Forecast, Units
 from weather_core.provider import WeatherProvider
 
-# A normal answer takes three requests: search, forecast, reply. The rest is room for one clarification
-# or one corrected tool call.
-USAGE_LIMITS = UsageLimits(request_limit=5, tool_calls_limit=4)
+# A normal answer takes three requests: search, forecast, reply. The rest is room for a clarification or
+# corrected tool calls. A name in another alphabet ("Пулави") matches nothing, and a small model may need
+# two more searches (another spelling, then the right one) before the forecast; with room for one it gave up.
+USAGE_LIMITS = UsageLimits(request_limit=7, tool_calls_limit=6)
 
 TOOL_NAMES = frozenset({"geo_search_location", "weather_get_forecast"})
 
@@ -81,6 +82,11 @@ def detect_language(question: str) -> Literal["uk", "ru"] | None:
     return None
 
 
+def has_cyrillic(*texts: str | None) -> bool:
+    """Whether any of the texts (the Place or Question field, say) has a Cyrillic letter."""
+    return any("\u0400" <= char <= "\u04ff" for text in texts if text for char in text)
+
+
 def pick_language(question: str, place: str | None = None, locale: str | None = None) -> Literal["uk", "ru"] | None:
     """The reply language from every field the user filled in.
 
@@ -92,8 +98,7 @@ def pick_language(question: str, place: str | None = None, locale: str | None = 
     for text in (place, question):
         if text and (language := detect_language(text)):
             return language
-    cyrillic = any("\u0400" <= char <= "\u04ff" for char in f"{place or ''}{question}")
-    if cyrillic and locale and locale.casefold().startswith("uk"):
+    if has_cyrillic(place, question) and locale and locale.casefold().startswith("uk"):
         return "uk"
     return None
 

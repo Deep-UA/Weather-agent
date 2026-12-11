@@ -520,14 +520,18 @@ def recording_runner() -> tuple[Any, list[tuple[str, AgentDeps]]]:
         ({"message": "What's the weather now?", "place": "Вінниця"}, True),
         ({"message": "What's the weather now in Одеса?", "locale": "uk-UA"}, True),
         ({"message": "What's the weather now?", "place": "Одеса", "locale": "uk"}, True),
-        ({"message": "What's the weather now in Одеса?", "locale": "en-US"}, False),
+        (
+            {"message": "What's the weather now in Одеса?", "locale": "en-US"},
+            True,
+        ),  # no telltale letter: still Cyrillic
         ({"message": "What's the weather now in Vinnytsia?", "locale": "uk-UA"}, False),
         ({"message": "What's the weather now?", "place": "Vinnytsia"}, False),
-        ({"message": "Какая погода в Москве?", "locale": "uk-UA"}, False),  # Russian is never translated
-        ({"message": "What's the weather now?", "place": "Москва"}, False),
+        ({"message": "Какая погода в Москве?", "locale": "uk-UA"}, True),  # any Cyrillic: Russian too
+        ({"message": "What's the weather now?", "place": "Москва"}, True),
+        ({"message": "Pogoda w Lublinie jutro?", "locale": "uk-UA"}, False),
     ],
 )
-async def test_the_translator_runs_when_any_field_says_ukrainian(payload: dict[str, str], translated: bool) -> None:
+async def test_the_translator_runs_when_any_field_has_cyrillic(payload: dict[str, str], translated: bool) -> None:
     run, seen = recording_runner()
     translator = FakeTranslator()
 
@@ -581,6 +585,43 @@ async def test_an_oversized_place_or_locale_is_rejected_before_the_agent_runs() 
 
     assert (place.status_code, locale.status_code) == (422, 422)
     assert seen == []
+
+
+async def test_the_log_names_the_language_and_the_translation(caplog: pytest.LogCaptureFixture) -> None:
+    run, _ = english_reply_runner()
+
+    with caplog.at_level(logging.INFO, logger=app_module.logger.name):
+        async with client_for(make_app(run, translator=FakeTranslator())) as client:
+            response = await client.post("/chat/stream", json=UKRAINIAN)
+            await client.post("/chat/stream", json={"message": "Weather in Warsaw?"})
+
+    trace_id = response.headers["x-trace-id"]
+    messages = [record.getMessage() for record in caplog.records]
+    finished = [line for line in messages if line.startswith("run finished")]
+    assert "language=uk" in finished[0]
+    assert "language=-" in finished[1]
+    assert (
+        [line for line in messages if line.startswith("translation ok")]
+        == [line for line in messages if line.startswith("translation ok") and f"trace={trace_id}" in line]
+        != []
+    )
+    assert re.search(
+        r"translation ok seconds=\d+\.\d trace=", next(line for line in messages if "translation ok" in line)
+    )
+    assert sum("translation" in line for line in messages) == 1  # the English question isn't translated
+
+
+async def test_a_failed_run_logs_its_language(caplog: pytest.LogCaptureFixture) -> None:
+    async def crash(question: str, deps: AgentDeps, on_tool: Any) -> Reply:
+        raise RuntimeError("boom")
+
+    with caplog.at_level(logging.INFO, logger=app_module.logger.name):
+        async with client_for(make_app(crash)) as client:
+            await client.post("/chat", json={"message": "What's the weather now?", "place": "Вінниця"})
+
+    (line,) = run_lines(caplog)
+    assert line.startswith("run failed ")
+    assert "language=uk" in line
 
 
 async def test_a_translation_failure_sends_the_english_reply_and_logs_it(caplog: pytest.LogCaptureFixture) -> None:
