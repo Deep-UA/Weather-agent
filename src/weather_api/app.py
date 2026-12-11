@@ -196,6 +196,7 @@ def create_app(
 
     async def to_ukrainian(service: Translator, reply: Reply, trace_id: str) -> Reply:
         """The reply in Ukrainian, or the English one when the translation fails or loses a number."""
+        began = time.perf_counter()
         try:
             text = await service.to_ukrainian(reply.text)
         except TranslationError as error:
@@ -204,6 +205,7 @@ def create_app(
         if not numbers_preserved(reply.text, text):
             logger.warning("translation lost a number, sending English (trace %s)", trace_id)
             return reply
+        logger.info("translation ok seconds=%.1f trace=%s", time.perf_counter() - began, trace_id)
         return reply.model_copy(update={"text": text})
 
     def admit(body: ChatRequest) -> None:
@@ -247,9 +249,10 @@ def create_app(
                 ended = time.perf_counter()
                 began = started if started is not None else ended
                 logger.warning(
-                    "run %s model=%s seconds=%.1f waited=%.1f tool_calls=%d trace=%s question=%s",
+                    "run %s model=%s language=%s seconds=%.1f waited=%.1f tool_calls=%d trace=%s question=%s",
                     outcome,
                     model_name,
+                    language or "-",
                     ended - began,
                     began - queued,
                     tool_calls,
@@ -257,9 +260,10 @@ def create_app(
                     logged(body.message),
                 )
         logger.info(
-            "run finished kind=%s model=%s seconds=%.1f waited=%.1f tool_calls=%d trace=%s question=%s",
+            "run finished kind=%s model=%s language=%s seconds=%.1f waited=%.1f tool_calls=%d trace=%s question=%s",
             reply.kind,
             model_name,
+            language or "-",
             finished - started,
             started - queued,
             tool_calls,
