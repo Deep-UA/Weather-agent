@@ -12,3 +12,5 @@ __pycache__/
 Gemini_Generated_Image_*.png
 # Screenshots and logs from the Playwright MCP session
 .playwright-mcp/
+# Eval runner output (python -m evals.run)
+evals/reports/

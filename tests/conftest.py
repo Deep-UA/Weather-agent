@@ -19,6 +19,9 @@ models.ALLOW_MODEL_REQUESTS = False
 
 
 NETWORK_MARKERS = ("live", "llm", "smoke")
+# Tests that run a real model. `local` keeps the network guard on: only localhost (Ollama) is reachable,
+# since the guard never blocks local addresses.
+MODEL_MARKERS = ("local", "llm")
 
 
 @pytest.fixture(autouse=True)
@@ -33,6 +36,16 @@ def _block_network(request: pytest.FixtureRequest) -> Iterator[None]:
         return
     with blocking_context():
         yield
+
+
+@pytest.fixture(autouse=True)
+def _allow_real_models(request: pytest.FixtureRequest) -> Iterator[None]:
+    """Real model requests only in tests marked `local` or `llm`."""
+    if any(request.node.get_closest_marker(marker) for marker in MODEL_MARKERS):
+        with models.override_allow_model_requests(True):
+            yield
+        return
+    yield
 
 
 @pytest.fixture

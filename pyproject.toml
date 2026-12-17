@@ -41,9 +41,9 @@ dev = [
 testpaths = ["tests"]
 # Lets tests import helpers as `tests.support...`.
 pythonpath = ["."]
-# The default run is the zero-token PR tier; `-m live` (or `llm`, `smoke`) on the command line overrides it.
+# The default run is the zero-token PR tier; `-m live` (or `llm`, `smoke`, `local`) on the command line overrides it.
 # Network access is blocked by an autouse fixture in tests/conftest.py, except for those three markers.
-addopts = ["--import-mode=importlib", "--strict-markers", "--strict-config", "-ra", "-m", "not llm and not live and not smoke"]
+addopts = ["--import-mode=importlib", "--strict-markers", "--strict-config", "-ra", "-m", "not llm and not live and not smoke and not local"]
 filterwarnings = ["error"]
 markers = [
     "unit: pure functions and wiring, no I/O",
@@ -51,6 +51,7 @@ markers = [
     "ui: Playwright tests of the chat page",
     "security: deterministic security and cost guards",
     "llm: calls a real model (nightly and weekly only)",
+    "local: runs a real local model through Ollama on localhost (by hand: -m local)",
     "live: calls a real third-party API (nightly drift job only)",
     "smoke: runs against a deployed URL (post-deploy only)",
 ]
