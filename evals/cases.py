@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass, field
 
-from weather_agent.agent import ReplyKind
+from weather_agent.agent import ReplyKind, Turn
 
 
 @dataclass(frozen=True)
@@ -10,6 +10,7 @@ class EvalInput:
     question: str
     timezone: str = "Europe/Warsaw"
     forecast_error: str | None = None  # "rate_limited" makes every forecast call fail that way
+    history: tuple[Turn, ...] = ()  # earlier turns of the conversation, oldest first
 
 
 @dataclass(frozen=True)

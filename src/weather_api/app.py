@@ -30,6 +30,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from weather_agent.agent import AgentDeps, Reply, ask, build_agent, has_cyrillic, pick_language
+from weather_agent.agent import Turn as PastTurn
 from weather_agent.model import build_model, get_profile
 from weather_api.translation import (
     TranslationError,
@@ -71,7 +72,7 @@ class ChatRequest(BaseModel):
     place: str | None = Field(default=None, max_length=MAX_PLACE_CHARS)  # the page's Place field, when filled
     locale: str | None = Field(default=None, max_length=MAX_LOCALE_CHARS)  # the browser's language, e.g. "uk-UA"
     timezone: str = Field(default="UTC", max_length=64)
-    # Accepted and capped, not used yet: whether the agent sees earlier turns is still open (plan, Q4).
+    # Earlier turns as plain text, oldest first; the agent sees them (plan, phase 2 grill Q4).
     history: list[Turn] = Field(default_factory=list, max_length=MAX_HISTORY_TURNS)
 
 
@@ -189,10 +190,11 @@ def create_app(
             language=language,
         )
         question = with_place(body)
+        history = [PastTurn(turn.role, turn.text) for turn in body.history]
         if run is not None:
-            reply: Reply = await run(question, deps, on_tool)  # type: ignore[misc]
+            reply: Reply = await run(question, deps, on_tool, history)  # type: ignore[misc]
             return reply
-        result = await ask(request.app.state.agent, question, deps, on_tool=on_tool)
+        result = await ask(request.app.state.agent, question, deps, on_tool=on_tool, history=history)
         return result.reply
 
     async def to_ukrainian(service: Translator, reply: Reply, trace_id: str) -> Reply:

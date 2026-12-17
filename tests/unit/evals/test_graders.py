@@ -9,7 +9,7 @@ from datetime import timedelta
 
 import pytest
 
-from evals.golden import GOLDEN
+from evals.golden import GOLDEN, WARSAW_TOMORROW
 from evals.graders import numbers_in, run_metrics
 from evals.world import NOW, daily_numbers
 from tests.unit.evals.scripted import ORACLE, Variation, failed, grade_all, run_scripted
@@ -62,6 +62,10 @@ def test_golden_inputs_are_unique() -> None:
             Variation(fetch_forecast=True, place="Paris", kind="answer"),
             {"kind", "tools"},
         ),
+        # Multi-turn: the earlier answer is right there, but this turn asks for another day or place.
+        ("follow_up_day_after", Variation(text=WARSAW_TOMORROW, fetch_forecast=False), {"tools", "grounded"}),
+        ("follow_up_day_after", Variation(shift_days=-1), {"dates"}),
+        ("follow_up_other_place", Variation(place="Warszawa"), {"tools"}),
     ],
     ids=[
         "wrong-dates",
@@ -71,6 +75,9 @@ def test_golden_inputs_are_unique() -> None:
         "wrong-kind",
         "gave-up",
         "guessed-place",
+        "repeated-the-old-answer",
+        "fetched-the-old-day",
+        "kept-the-old-place",
     ],
 )
 async def test_a_faulty_run_fails_exactly_the_grader_meant_to_catch_it(

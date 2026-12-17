@@ -11,7 +11,7 @@ from typing import Any
 import httpx2
 import pytest
 from fastapi import FastAPI
-from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart
+from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart, UserPromptPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from tests.support.fakes import PULAWY, FakeWeatherProvider
@@ -40,7 +40,7 @@ def scripted_runner(*steps: ToolCallPart) -> Any:
 
     agent = build_agent(FunctionModel(script), HAIKU)
 
-    async def run(question: str, deps: AgentDeps, on_tool: Any) -> Reply:
+    async def run(question: str, deps: AgentDeps, on_tool: Any, history: Any = ()) -> Reply:
         return (await ask(agent, question, deps, on_tool=on_tool)).reply
 
     return run
@@ -98,6 +98,35 @@ async def test_the_stream_reports_each_tool_then_the_reply_then_done() -> None:
     ]
 
 
+async def test_the_agent_gets_the_earlier_turns_from_the_request() -> None:
+    seen: list[list[ModelMessage]] = []
+
+    def script(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        seen.append(list(messages))
+        return ModelResponse(parts=[answer("clarify", "Which day?")])
+
+    agent = build_agent(FunctionModel(script), HAIKU)
+
+    async def run(question: str, deps: AgentDeps, on_tool: Any, history: Any = ()) -> Reply:
+        return (await ask(agent, question, deps, on_tool=on_tool, history=history)).reply
+
+    history = [{"role": "user", "text": "Weather tomorrow?"}, {"role": "assistant", "text": "Where?"}]
+    async with client_for(make_app(run)) as client:
+        await client.post("/chat", json={"message": "Puławy", "history": history})
+
+    prompts = [
+        (type(part).__name__, part.content)
+        for message in seen[0]
+        for part in message.parts
+        if isinstance(part, UserPromptPart | TextPart)
+    ]
+    assert prompts == [
+        ("UserPromptPart", "Weather tomorrow?"),
+        ("TextPart", "Where?"),
+        ("UserPromptPart", "Puławy"),
+    ]
+
+
 @pytest.mark.parametrize("kind", ["clarify", "refuse", "limit", "error"])
 async def test_every_reply_kind_comes_through(kind: str) -> None:
     app = make_app(scripted_runner(answer(kind, "text")))
@@ -110,7 +139,7 @@ async def test_every_reply_kind_comes_through(kind: str) -> None:
 
 
 async def test_a_crashing_agent_becomes_an_error_event_without_leaking_the_exception() -> None:
-    async def crash(question: str, deps: AgentDeps, on_tool: Any) -> Reply:
+    async def crash(question: str, deps: AgentDeps, on_tool: Any, history: Any = ()) -> Reply:
         raise RuntimeError("secret internal detail at /srv/app.py")
 
     async with client_for(make_app(crash)) as client:
@@ -143,7 +172,7 @@ async def test_each_request_gets_its_own_trace_id() -> None:
 async def test_the_agent_gets_the_clients_timezone_and_the_services_clock() -> None:
     seen: list[AgentDeps] = []
 
-    async def spy(question: str, deps: AgentDeps, on_tool: Any) -> Reply:
+    async def spy(question: str, deps: AgentDeps, on_tool: Any, history: Any = ()) -> Reply:
         seen.append(deps)
         return Reply(kind="answer", text="ok")
 
@@ -170,7 +199,7 @@ async def test_the_agent_gets_the_clients_timezone_and_the_services_clock() -> N
 async def test_oversized_or_malformed_requests_are_rejected_before_the_agent_runs(payload: dict[str, Any]) -> None:
     called = []
 
-    async def spy(question: str, deps: AgentDeps, on_tool: Any) -> Reply:
+    async def spy(question: str, deps: AgentDeps, on_tool: Any, history: Any = ()) -> Reply:
         called.append(question)
         return Reply(kind="answer", text="ok")
 
@@ -205,7 +234,7 @@ async def test_only_one_question_runs_at_a_time() -> None:
     running = 0
     peak = 0
 
-    async def slow(question: str, deps: AgentDeps, on_tool: Any) -> Reply:
+    async def slow(question: str, deps: AgentDeps, on_tool: Any, history: Any = ()) -> Reply:
         nonlocal running, peak
         running += 1
         peak = max(peak, running)
@@ -232,7 +261,7 @@ def test_the_default_model_is_granite() -> None:
 async def test_a_run_that_takes_too_long_is_stopped_and_reported() -> None:
     import anyio
 
-    async def stalled(question: str, deps: AgentDeps, on_tool: Any) -> Reply:
+    async def stalled(question: str, deps: AgentDeps, on_tool: Any, history: Any = ()) -> Reply:
         await anyio.sleep(10)
         return Reply(kind="answer", text="never")
 
@@ -251,7 +280,7 @@ async def test_the_slot_is_free_again_after_a_timeout() -> None:
 
     calls = 0
 
-    async def first_stalls(question: str, deps: AgentDeps, on_tool: Any) -> Reply:
+    async def first_stalls(question: str, deps: AgentDeps, on_tool: Any, history: Any = ()) -> Reply:
         nonlocal calls
         calls += 1
         if calls == 1:
@@ -270,7 +299,7 @@ async def test_requests_beyond_the_queue_are_turned_away_with_a_503() -> None:
 
     release = anyio.Event()
 
-    async def blocked(question: str, deps: AgentDeps, on_tool: Any) -> Reply:
+    async def blocked(question: str, deps: AgentDeps, on_tool: Any, history: Any = ()) -> Reply:
         await release.wait()
         return Reply(kind="answer", text="ok")
 
@@ -293,7 +322,7 @@ async def test_requests_beyond_the_queue_are_turned_away_with_a_503() -> None:
 
 
 async def test_a_failed_run_is_logged_with_its_trace_id(caplog: pytest.LogCaptureFixture) -> None:
-    async def crash(question: str, deps: AgentDeps, on_tool: Any) -> Reply:
+    async def crash(question: str, deps: AgentDeps, on_tool: Any, history: Any = ()) -> Reply:
         raise RuntimeError("ollama is not running")
 
     with caplog.at_level(logging.ERROR, logger=app_module.logger.name):
@@ -353,7 +382,7 @@ async def test_the_question_is_logged_as_one_escaped_shortened_token(caplog: pyt
 
 
 async def test_a_failed_run_logs_its_time_and_question(caplog: pytest.LogCaptureFixture) -> None:
-    async def crash(question: str, deps: AgentDeps, on_tool: Any) -> Reply:
+    async def crash(question: str, deps: AgentDeps, on_tool: Any, history: Any = ()) -> Reply:
         on_tool("geo_search_location")
         raise RuntimeError("ollama is not running")
 
@@ -371,7 +400,7 @@ async def test_a_failed_run_logs_its_time_and_question(caplog: pytest.LogCapture
 async def test_a_timed_out_run_logs_its_time_and_question(caplog: pytest.LogCaptureFixture) -> None:
     import anyio
 
-    async def stalled(question: str, deps: AgentDeps, on_tool: Any) -> Reply:
+    async def stalled(question: str, deps: AgentDeps, on_tool: Any, history: Any = ()) -> Reply:
         await anyio.sleep(10)
         return Reply(kind="answer", text="never")
 
@@ -407,7 +436,7 @@ async def test_a_request_turned_away_because_the_queue_is_full_is_logged_with_it
 
     release = anyio.Event()
 
-    async def blocked(question: str, deps: AgentDeps, on_tool: Any) -> Reply:
+    async def blocked(question: str, deps: AgentDeps, on_tool: Any, history: Any = ()) -> Reply:
         await release.wait()
         return Reply(kind="answer", text="ok")
 
@@ -447,7 +476,7 @@ def english_reply_runner(text: str = "Tomorrow 12 °C.", kind: str = "clarify") 
     """A runner that returns a fixed English reply and records the deps it was given."""
     seen: list[AgentDeps] = []
 
-    async def run(question: str, deps: AgentDeps, on_tool: Any) -> Reply:
+    async def run(question: str, deps: AgentDeps, on_tool: Any, history: Any = ()) -> Reply:
         seen.append(deps)
         return Reply(kind=kind, text=text)  # type: ignore[arg-type]
 
@@ -506,7 +535,7 @@ def recording_runner() -> tuple[Any, list[tuple[str, AgentDeps]]]:
     """A runner that returns a fixed English reply and records the question text and deps it was given."""
     seen: list[tuple[str, AgentDeps]] = []
 
-    async def run(question: str, deps: AgentDeps, on_tool: Any) -> Reply:
+    async def run(question: str, deps: AgentDeps, on_tool: Any, history: Any = ()) -> Reply:
         seen.append((question, deps))
         return Reply(kind="answer", text="Tomorrow 12 °C.")
 
@@ -612,7 +641,7 @@ async def test_the_log_names_the_language_and_the_translation(caplog: pytest.Log
 
 
 async def test_a_failed_run_logs_its_language(caplog: pytest.LogCaptureFixture) -> None:
-    async def crash(question: str, deps: AgentDeps, on_tool: Any) -> Reply:
+    async def crash(question: str, deps: AgentDeps, on_tool: Any, history: Any = ()) -> Reply:
         raise RuntimeError("boom")
 
     with caplog.at_level(logging.INFO, logger=app_module.logger.name):

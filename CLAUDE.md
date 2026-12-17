@@ -4,12 +4,12 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 # WeatherAgent
 
-A public portfolio project for learning to test an LLM agent: PydanticAI with Open-Meteo data. Phases 0 and 1 are done, so `weather_agent` holds only `model.py` and `weather_api` is empty. Phase 2 (the agent) is next and was reshaped: the agent runs on swappable local open-weight models through Ollama (`qwen3:4b`, `granite4.2:8b`, `gemma4:26b`), with Claude Haiku 5.5 as a baseline. Code graders and an LLM judge compare the models, and Langfuse traces the runs. Which model goes to production is decided at the end of phase 2. Check `research/plan.md` before building a phase; its locked decisions and "Changes during the build" section apply, and the latter overrides earlier decisions.
+A public portfolio project for learning to test an LLM agent: PydanticAI with Open-Meteo data. Phases 0, 1, 3a (service) and 3b (chat page) are done. Phase 2 is half done: the agent runs on swappable local open-weight models through Ollama (`qwen3:4b`, `granite4.2:8b`, `gemma4:26b`), with Claude Haiku 5.5 as a baseline, and `evals/` holds the frozen world, golden cases and code graders. Still to do in phase 2: a runner and the model matrix (step 3), an LLM judge and Langfuse tracing; which model goes to production is decided at the end of phase 2. Ukrainian questions are answered in English and translated by DeepL in the service. Check `research/plan.md` before building a phase; its locked decisions and "Changes during the build" section apply, and the latter overrides earlier decisions.
 
 ## Layout
 
 - `research/`: notes, API comparisons and design research for the agent. Put research write-ups here as Markdown, not in the project root. `research/plan.md` holds the locked v1 decisions and build phases.
-- `src/weather_core/`: weather clients and models, no LLM code. `src/weather_agent/`: the PydanticAI agent (`model.py` is the only place models and their settings are defined; phase 2 turns it into named profiles selected by `WEATHER_MODEL`, e.g. `ollama:qwen3:4b`; the default is `ollama:granite4.2:8b`). `src/weather_api/`: the FastAPI service.
+- `src/weather_core/`: weather clients and models, no LLM code. `src/weather_agent/`: the PydanticAI agent (`agent.py`: tools, instructions, the `{kind, text}` reply and `ask()`, which takes earlier turns as plain text; `model.py` is the only place models and their settings are defined, as named profiles selected by `WEATHER_MODEL`, e.g. `ollama:qwen3:4b`; the default is `ollama:granite4.2:8b`). `src/weather_api/`: the FastAPI service (`app.py`: `/chat`, `/chat/stream`, rate limit, one model slot, run timeout; `translation.py`: DeepL).
 - `tests/{unit,security,...}/`: one folder per test layer; mark each test with its layer.
 - `src/weather_api/static/`: the chat page (phase 3b), plain HTML, CSS and ES modules with no build step. `app.js` runs it, `sse.js` parses the event stream, `fake-stream.js` replays recorded events (the page uses `/chat/stream` by default; `?source=fake` replays them, as the UI tests do). The avatar is an SVG whose look follows `data-avatar-state` (`idle`, `thinking`, or the reply `kind`). Answers are written with `textContent` only; a test fails if that changes.
 - `evals/`: evaluation of the agent with Pydantic Evals. `world.py` is the frozen world (fixed clock, fixed places, deterministic forecasts), `golden.py` the golden cases, `graders.py` the code graders, `harness.py` the Dataset wiring. Nothing there calls a real weather API; `tests/unit/evals/` proves the graders with scripted agents, so run them before trusting a grader.
@@ -54,7 +54,7 @@ Project-scoped (checked in under `.claude/`):
 - `skill-creator`: copied to `.claude/skills/skill-creator/`. Use it to write project skills (e.g. calling the weather API).
 - `grill-me`: plugin enabled in `.claude/settings.json` from the `claude-code-skills` marketplace.
 
-For phase 3b (frontend), planned in `research/plan.md`: the `frontend-design` and `playwright` plugins, and the read-only `ui-reviewer` subagent in `.claude/agents/` (screenshots each avatar state on phone and desktop).
+For the frontend (phase 3b): the `frontend-design` and `playwright` plugins, and the read-only `ui-reviewer` subagent in `.claude/agents/` (screenshots each avatar state on phone and desktop).
 
 Built into Claude Code (no setup needed):
 - `/claude-api`: Claude API / Agent SDK reference. Read it before writing agent code.
