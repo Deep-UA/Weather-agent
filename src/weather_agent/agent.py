@@ -4,6 +4,7 @@ The reply's `kind` lets tests check behaviour exactly (answer, clarify, refuse, 
 grounding checks come from the tool results in the run's messages, never from what the model reports.
 """
 
+import logging
 import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -21,8 +22,16 @@ from pydantic_ai import (
     UsageLimits,
     capture_run_messages,
 )
-from pydantic_ai.exceptions import UsageLimitExceeded
-from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, ToolCallPart, UserPromptPart
+from pydantic_ai.exceptions import UnexpectedModelBehavior, UsageLimitExceeded
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelRequest,
+    ModelResponse,
+    TextPart,
+    ToolCallPart,
+    ToolReturnPart,
+    UserPromptPart,
+)
 from pydantic_ai.models import Model
 from pydantic_ai.output import OutputSpec
 
@@ -32,6 +41,8 @@ from weather_core.dates import local_today
 from weather_core.errors import InvalidRequestError, WeatherError
 from weather_core.models import Forecast, Units
 from weather_core.provider import WeatherProvider
+
+logger = logging.getLogger(__name__)
 
 # A normal answer takes three requests: search, forecast, reply. The rest is room for a clarification or
 # corrected tool calls. A name in another alphabet ("Пулави") matches nothing, and a small model may need
@@ -51,8 +62,18 @@ How to work:
   Don't guess.
 - Work out the dates from the user's local date given below. Dates passed to weather_get_forecast are
   local dates at the place.
+- Ask weather_get_forecast for exactly the days the user asked about, no more: "tomorrow" is one day,
+  so start_date = end_date. "The day after" means the day after the one discussed before.
 - Every number in your answer must come from a tool result. Name the place you used.
 - Write the reply in plain text without Markdown.
+
+Follow-up questions:
+- Earlier replies in the conversation are not weather data: their numbers may be for another day or
+  place, and they are out of date. Never reuse them.
+- A short follow-up such as "And the day after?" or "What about Kraków?" continues the earlier question:
+  take the missing place or day from it, then look the weather up again with geo_search_location and
+  weather_get_forecast in this turn.
+- Never give a temperature, rain or wind value unless weather_get_forecast returned it in this turn.
 
 Kinds of reply:
 - answer: you have the weather data the user asked for.
@@ -61,6 +82,29 @@ Kinds of reply:
 - limit: the data can't cover it, for example a date more than 16 days ahead or before 1940.
 - error: the weather service failed; say fresh data is unavailable right now.
 """
+
+# Sent back to the model when it answers with weather it didn't fetch in this turn.
+NO_FORECAST_THIS_TURN = (
+    "You replied with kind 'answer', but weather_get_forecast returned no data in this turn. Earlier replies "
+    "are not weather data. Call geo_search_location and weather_get_forecast for the place and days asked "
+    "about, then answer from that result."
+)
+
+
+def fetched_forecast_this_turn(messages: Sequence[ModelMessage]) -> bool:
+    """Whether a forecast call returned data after the user's latest message (earlier turns don't count)."""
+    start = 0
+    for index, message in enumerate(messages):
+        if isinstance(message, ModelRequest) and any(isinstance(part, UserPromptPart) for part in message.parts):
+            start = index
+    return any(
+        isinstance(part, ToolReturnPart)
+        and part.tool_name == "weather_get_forecast"
+        and isinstance(part.content, Forecast)
+        for message in messages[start:]
+        for part in message.parts
+    )
+
 
 # What tells Ukrainian and Russian apart: letters only one of them uses, and a few common words.
 UKRAINIAN_LETTERS = frozenset("іїєґІЇЄҐ")
@@ -174,6 +218,9 @@ def history_messages(turns: Sequence[Turn]) -> list[ModelMessage]:
 class AgentResult:
     reply: Reply
     messages: list[ModelMessage]
+    # Set when the run gave up (step cap, retries used up, a reply the model client couldn't read) and the
+    # reply is the stock error: the exception, so logs and eval reports keep the cause.
+    failure: str | None = None
 
 
 def _output_type(mode: OutputMode) -> OutputSpec[Reply]:
@@ -184,14 +231,18 @@ def _output_type(mode: OutputMode) -> OutputSpec[Reply]:
     return ToolOutput(Reply, name="final_reply")
 
 
-def build_agent(model: Model, profile: ModelProfile) -> Agent[AgentDeps, Reply]:
+def build_agent(model: Model, profile: ModelProfile, *, guard_answers: bool = True) -> Agent[AgentDeps, Reply]:
+    """The agent. `guard_answers=False` drops the check that an answer has a forecast from this turn: the
+    grader self-tests turn it off to show the graders catch an invented answer on their own."""
     agent = Agent(
         model,
         deps_type=AgentDeps,
         output_type=_output_type(profile.output_mode),
         instructions=INSTRUCTIONS,
         model_settings=profile.settings,
-        retries=1,
+        # One retry per tool call; two for the reply, since the answer guard below may send one back and the
+        # model may still need one more fix after it.
+        retries={"tools": 1, "output": 2},
     )
 
     # Registered after the static instructions, so the parts that change come last and the rest of the
@@ -210,6 +261,16 @@ def build_agent(model: Model, profile: ModelProfile) -> Agent[AgentDeps, Reply]:
     def users_date(ctx: RunContext[AgentDeps]) -> str:
         today = local_today(ctx.deps.now, ctx.deps.timezone)
         return f"The user's local date is {today:%A %Y-%m-%d} (timezone {ctx.deps.timezone})."
+
+    @agent.output_validator
+    def answer_only_from_this_turns_forecast(ctx: RunContext[AgentDeps], reply: Reply) -> Reply:
+        """A guard in code for what the instructions ask: an answer needs a forecast fetched in this turn.
+        Small models, given an earlier answer in the history, sometimes reply with invented numbers instead."""
+        # Only answers with numbers: "You're welcome" or "I used Warszawa" need no forecast.
+        has_numbers = re.search(r"\d", reply.text) is not None
+        if guard_answers and reply.kind == "answer" and has_numbers and not fetched_forecast_this_turn(ctx.messages):
+            raise ModelRetry(NO_FORECAST_THIS_TURN)
+        return reply
 
     @agent.tool
     async def geo_search_location(
@@ -255,7 +316,8 @@ async def ask(
     on_tool: Callable[[str], None] | None = None,
     history: Sequence[Turn] = (),
 ) -> AgentResult:
-    """Run one user turn. A run that hits the step cap becomes an `error` reply instead of an exception.
+    """Run one user turn. A run that hits the step cap or runs out of retries becomes an `error` reply instead of
+    an exception.
 
     `on_tool` is called with the tool's name each time the model starts a tool call, so a caller can show progress.
     `history` holds the earlier turns (see `history_messages`). The result's messages are this turn's only, so
@@ -273,9 +335,13 @@ async def ask(
                             if isinstance(part, ToolCallPart) and part.tool_name in TOOL_NAMES:
                                 on_tool(part.tool_name)
             result = run.result
-        except UsageLimitExceeded:
+        except (UsageLimitExceeded, UnexpectedModelBehavior) as error:
+            # The step cap, retries used up (an answer still without a forecast, tool arguments still wrong), or a
+            # response the model client couldn't use. The user gets the stock error; the cause is logged and kept.
+            failure = f"{type(error).__name__}: {error}"
+            logger.warning("agent run gave up: %s", failure)
             reply = Reply(kind="error", text="Sorry, I couldn't finish looking that up. Please try again.")
-            return AgentResult(reply=reply, messages=messages[len(past) :])
+            return AgentResult(reply=reply, messages=messages[len(past) :], failure=failure)
     if result is None:
         raise RuntimeError("The agent run ended without a result")
     return AgentResult(reply=result.output, messages=result.new_messages())
