@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 from pydantic_ai.messages import ModelResponse, TextPart
 
+from evals import graders
 from evals.cases import EvalInput
 from evals.golden import GOLDEN
 from evals.graders import run_metrics
@@ -136,4 +137,36 @@ def test_list_prints_the_selection_without_running_a_model(capsys: pytest.Captur
 def test_bad_arguments_stop_before_any_run(argv: list[str]) -> None:
     with pytest.raises(SystemExit) as stopped:
         main([*argv, "--list"])
+    assert stopped.value.code == 2
+
+
+async def test_a_single_trial_per_case_is_grouped_by_the_case_name() -> None:
+    summary = await run(["today", "off_topic"], repeat=1)
+
+    assert [(case.name, case.trials, case.pass_k) for case in summary.cases] == [
+        ("today", 1, True),
+        ("off_topic", 1, True),
+    ]
+
+
+async def test_a_grader_that_crashes_is_reported_as_an_error_not_a_pass(monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(*_: object) -> graders.Verdict:
+        raise KeyError("latitude")
+
+    monkeypatch.setattr(graders, "grade_tools", broken)
+
+    summary = await run(["today"], repeat=1)
+
+    (today,) = summary.cases
+    assert not today.pass_k
+    assert len(today.errors) == 1
+    assert "latitude" in today.errors[0]
+    assert summary.totals()["grader_pass_rate"]["kind"] is None  # no trial was graded
+
+
+def test_a_bad_default_profile_is_a_usage_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("WEATHER_MODEL", "bogus")
+
+    with pytest.raises(SystemExit) as stopped:
+        main(["--list"])
     assert stopped.value.code == 2
