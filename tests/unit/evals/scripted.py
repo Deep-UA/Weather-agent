@@ -10,7 +10,15 @@ from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart, Tool
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from evals.cases import CaseSpec, EvalInput
-from evals.graders import Verdict, accepted_ranges, grade_dates, grade_grounding, grade_kind, grade_tools
+from evals.graders import (
+    Verdict,
+    accepted_ranges,
+    grade_dates,
+    grade_grounding,
+    grade_kind,
+    grade_language,
+    grade_tools,
+)
 from evals.harness import deps_for
 from evals.world import PLACES, normalize
 from weather_agent.agent import AgentResult, ReplyKind, ask, build_agent
@@ -97,6 +105,7 @@ def grade_all(result: AgentResult, inputs: EvalInput, spec: CaseSpec) -> dict[st
         "tools": grade_tools(result, spec),
         "dates": grade_dates(result, inputs, spec),
         "grounded": grade_grounding(result, inputs),
+        "language": grade_language(result, inputs),
     }
 
 

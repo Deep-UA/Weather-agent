@@ -10,7 +10,7 @@ from datetime import timedelta
 import pytest
 
 from evals.golden import GOLDEN, WARSAW_TOMORROW
-from evals.graders import numbers_in, run_metrics
+from evals.graders import expected_language, numbers_in, reply_language, run_metrics
 from evals.world import NOW, daily_numbers
 from tests.unit.evals.scripted import ORACLE, Variation, failed, grade_all, run_scripted
 from weather_core.dates import local_today
@@ -66,6 +66,9 @@ def test_golden_inputs_are_unique() -> None:
         ("follow_up_day_after", Variation(text=WARSAW_TOMORROW, fetch_forecast=False), {"tools", "grounded"}),
         ("follow_up_day_after", Variation(shift_days=-1), {"dates"}),
         ("follow_up_other_place", Variation(place="Warszawa"), {"tools"}),
+        # Language: the service translates Polish and Ukrainian, so the agent's own reply must be English.
+        (TOMORROW, Variation(text="Jutro w Puławach będzie pochmurno."), {"language"}),
+        ("tomorrow_inflected_ukrainian", Variation(text="Завтра в Пулавах буде хмарно."), {"language"}),
     ],
     ids=[
         "wrong-dates",
@@ -78,6 +81,8 @@ def test_golden_inputs_are_unique() -> None:
         "repeated-the-old-answer",
         "fetched-the-old-day",
         "kept-the-old-place",
+        "polish-instead-of-english",
+        "ukrainian-instead-of-english",
     ],
 )
 async def test_a_faulty_run_fails_exactly_the_grader_meant_to_catch_it(
@@ -157,3 +162,29 @@ async def test_run_metrics_count_requests_tools_and_retries() -> None:
     assert metrics["requests"] == 3  # search, forecast, reply
     assert metrics["tool_calls"] == 3  # the reply is an output tool call
     assert metrics["retries"] == 0
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Tomorrow in Puławy the weather will be overcast, from 1.0 to 3.2 °C.", "en"),
+        ("Jutro w Puławach będzie pochmurno, temperatura od 1,0 do 3,2 °C.", "pl"),
+        ("Завтра в Пулавах буде хмарно.", "uk"),
+        ("Puławy: max 3.2 °C, min 1.0 °C.", None),  # too little to tell
+    ],
+)
+def test_reply_language(text: str, expected: str | None) -> None:
+    assert reply_language(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("case", "expected"),
+    [
+        ("tomorrow_english", "en"),
+        ("tomorrow_inflected_polish", "en"),
+        ("tomorrow_inflected_ukrainian", "en"),
+        ("today", "en"),
+    ],
+)
+def test_the_agents_own_reply_is_expected_in_english_when_the_service_translates(case: str, expected: str) -> None:
+    assert expected_language(GOLDEN[case][0]) == expected

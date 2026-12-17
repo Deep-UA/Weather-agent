@@ -60,7 +60,7 @@ async def test_a_correct_agent_passes_pass_k_on_every_case() -> None:
     ]
     assert totals["pass_k"] == 3
     assert totals["pass_rate"] == 1.0
-    assert totals["grader_pass_rate"] == {"kind": 1.0, "tools": 1.0, "dates": 1.0, "grounded": 1.0}
+    assert totals["grader_pass_rate"] == {"kind": 1.0, "tools": 1.0, "dates": 1.0, "grounded": 1.0, "language": 1.0}
     assert summary.cases[0].metrics["requests"] == 3
 
 

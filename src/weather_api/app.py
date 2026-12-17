@@ -29,7 +29,16 @@ from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from weather_agent.agent import AgentDeps, Reply, ask, build_agent, has_cyrillic, pick_language
+from weather_agent.agent import (
+    AgentDeps,
+    Language,
+    Reply,
+    TranslatedLanguage,
+    ask,
+    build_agent,
+    pick_language,
+    translation_target,
+)
 from weather_agent.agent import Turn as PastTurn
 from weather_agent.model import build_model, get_profile
 from weather_api.translation import (
@@ -137,8 +146,9 @@ def create_app(
 ) -> FastAPI:
     """Build the service. Tests pass a scripted agent runner, a fake provider and a fixed clock.
 
-    Cyrillic in the Place or Question field (Ukrainian or not) gets an English answer from the agent, translated
-    into Ukrainian by `translator`. Without one,
+    Cyrillic in the Place or Question field (Ukrainian or not), or Polish (a Polish letter, such as the "ł" in
+    "Puławy", or a Polish word), gets an English answer from the agent, translated into Ukrainian or Polish by
+    `translator` (see `translation_target`). Without one,
     `DEEPL_API_KEY` (environment or `.env`) turns on DeepL (only for the real agent); with neither, the agent
     answers in the user's language itself.
     """
@@ -180,7 +190,7 @@ def create_app(
         body: ChatRequest,
         on_tool: Callable[[str], None],
         english: bool,
-        language: Literal["uk", "ru"] | None,
+        language: Language | None,
     ) -> Reply:
         deps = AgentDeps(
             provider=request.app.state.provider,
@@ -197,11 +207,11 @@ def create_app(
         result = await ask(request.app.state.agent, question, deps, on_tool=on_tool, history=history)
         return result.reply
 
-    async def to_ukrainian(service: Translator, reply: Reply, trace_id: str) -> Reply:
-        """The reply in Ukrainian, or the English one when the translation fails or loses a number."""
+    async def translated(service: Translator, reply: Reply, target: TranslatedLanguage, trace_id: str) -> Reply:
+        """The reply in `target`, or the English one when the translation fails or loses a number."""
         began = time.perf_counter()
         try:
-            text = await service.to_ukrainian(reply.text)
+            text = await service.translate(reply.text, target)
         except TranslationError as error:
             logger.warning("translation failed, sending English (trace %s): %s", trace_id, error)
             return reply
@@ -224,7 +234,8 @@ def create_app(
         pending += 1
         tool_calls = 0
         language = pick_language(body.message, body.place, body.locale)
-        active = translator if has_cyrillic(body.message, body.place) else None
+        target = translation_target(body.message, body.place, language)
+        active = translator if target is not None else None
 
         def count_tool(name: str) -> None:
             nonlocal tool_calls
@@ -273,7 +284,9 @@ def create_app(
             trace_id,
             logged(body.message),
         )
-        return reply if active is None else await to_ukrainian(active, reply, trace_id)
+        if active is None or target is None:
+            return reply
+        return await translated(active, reply, target, trace_id)
 
     @app.get("/health")
     async def health() -> dict[str, str]:

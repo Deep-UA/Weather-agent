@@ -106,15 +106,23 @@ def fetched_forecast_this_turn(messages: Sequence[ModelMessage]) -> bool:
     )
 
 
+type Language = Literal["uk", "ru", "pl"]
+# Languages whose replies the service has machine-translated from English (`weather_api.translation`).
+type TranslatedLanguage = Literal["uk", "pl"]
+
 # What tells Ukrainian and Russian apart: letters only one of them uses, and a few common words.
 UKRAINIAN_LETTERS = frozenset("іїєґІЇЄҐ")
 RUSSIAN_LETTERS = frozenset("ыэъёЫЭЪЁ")
 UKRAINIAN_WORDS = frozenset({"яка", "який", "яке", "які", "чи", "сьогодні", "буде", "тиждень", "вихідні", "мені"})
 RUSSIAN_WORDS = frozenset({"какая", "какой", "какое", "какие", "будет", "сегодня", "неделя", "выходные", "мне"})
+# Polish: its own letters (a place name such as "Puławy" or "Kraków" is enough), or a few common words.
+POLISH_LETTERS = frozenset("ąćęłńóśźżĄĆĘŁŃÓŚŹŻ")
+POLISH_WORDS = frozenset({"pogoda", "pogodę", "jaka", "jaki", "jutro", "dzisiaj", "dziś", "pojutrze", "czy", "deszcz"})
 
 
-def detect_language(question: str) -> Literal["uk", "ru"] | None:
-    """ "uk" or "ru" when the question is clearly Ukrainian or Russian, else None (including text with both)."""
+def detect_language(question: str) -> Language | None:
+    """ "uk" or "ru" when the question is clearly Ukrainian or Russian, "pl" when it has a Polish letter or word
+    and is neither, else None (including text with both Ukrainian and Russian marks)."""
     letters = set(question)
     words = set(re.findall(r"\w+", question.casefold()))
     ukrainian = bool(letters & UKRAINIAN_LETTERS or words & UKRAINIAN_WORDS)
@@ -123,6 +131,8 @@ def detect_language(question: str) -> Literal["uk", "ru"] | None:
         return "uk"
     if russian and not ukrainian:
         return "ru"
+    if not has_cyrillic(question) and (letters & POLISH_LETTERS or words & POLISH_WORDS):
+        return "pl"
     return None
 
 
@@ -131,13 +141,14 @@ def has_cyrillic(*texts: str | None) -> bool:
     return any("\u0400" <= char <= "\u04ff" for text in texts if text for char in text)
 
 
-def pick_language(question: str, place: str | None = None, locale: str | None = None) -> Literal["uk", "ru"] | None:
+def pick_language(question: str, place: str | None = None, locale: str | None = None) -> Language | None:
     """The reply language from every field the user filled in.
 
     The place field comes first, then the question: a Ukrainian place name in an English question means a
     Ukrainian reply. Cyrillic text neither can place ("Одеса" has no letter only Ukrainian uses) falls back to
     the browser's locale, when that is Ukrainian. Latin text never does: "Vinnytsia" in an English question
-    stays English.
+    stays English. A place name with a Polish letter ("Puławy", "Kraków") means a Polish reply, also inside
+    an English question; "Warsaw" or "Krakow" without one stays English.
     """
     for text in (place, question):
         if text and (language := detect_language(text)):
@@ -147,8 +158,21 @@ def pick_language(question: str, place: str | None = None, locale: str | None = 
     return None
 
 
-def reply_language_hint(question: str, language: Literal["uk", "ru"] | None = None) -> str | None:
-    """A short reminder of the reply language when the question is clearly Ukrainian or Russian, else None.
+def translation_target(question: str, place: str | None, language: Language | None) -> TranslatedLanguage | None:
+    """The language the service translates the English reply into, or None when the agent writes the reply.
+
+    Any Cyrillic goes to Ukrainian, as before (the one pair first tried). Polish, from Polish letters or words in
+    the question or the Place field, goes to Polish: small models write it poorly too.
+    """
+    if has_cyrillic(question, place):
+        return "uk"
+    if language == "pl":
+        return "pl"
+    return None
+
+
+def reply_language_hint(question: str, language: Language | None = None) -> str | None:
+    """A short reminder of the reply language when the question is clearly Ukrainian, Russian or Polish.
 
     Small local models follow a system-prompt rule about the reply language poorly: with English
     instructions and English tool results they answer in English. A cue next to the question works, so code
@@ -156,7 +180,7 @@ def reply_language_hint(question: str, language: Literal["uk", "ru"] | None = No
     (a lone "Варшава", or a short question with no telltale letter or word) gets no hint: a general cue like
     "answer in the language of these words" made the model guess Russian or ignore it.
     """
-    return {"uk": "Відповідай українською.", "ru": "Отвечай по-русски."}.get(
+    return {"uk": "Відповідай українською.", "ru": "Отвечай по-русски.", "pl": "Odpowiedz po polsku."}.get(
         language or detect_language(question) or ""
     )
 
@@ -184,7 +208,7 @@ class AgentDeps:
     now: datetime  # aware; from the injected clock
     timezone: str  # the user's IANA timezone, already checked with `resolve_timezone`
     reply_in_english: bool = False  # set when a translator turns the reply into the user's language afterwards
-    language: Literal["uk", "ru"] | None = None  # picked from all the user's fields; else judged from the question
+    language: Language | None = None  # picked from all the user's fields; else judged from the question
 
 
 @dataclass(frozen=True)

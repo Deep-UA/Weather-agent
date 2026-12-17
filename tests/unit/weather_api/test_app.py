@@ -112,7 +112,7 @@ async def test_the_agent_gets_the_earlier_turns_from_the_request() -> None:
 
     history = [{"role": "user", "text": "Weather tomorrow?"}, {"role": "assistant", "text": "Where?"}]
     async with client_for(make_app(run)) as client:
-        await client.post("/chat", json={"message": "Puławy", "history": history})
+        await client.post("/chat", json={"message": "Lublin", "history": history})
 
     prompts = [
         (type(part).__name__, part.content)
@@ -123,7 +123,7 @@ async def test_the_agent_gets_the_earlier_turns_from_the_request() -> None:
     assert prompts == [
         ("UserPromptPart", "Weather tomorrow?"),
         ("TextPart", "Where?"),
-        ("UserPromptPart", "Puławy"),
+        ("UserPromptPart", "Lublin"),
     ]
 
 
@@ -461,15 +461,22 @@ async def test_a_request_turned_away_because_the_queue_is_full_is_logged_with_it
 
 
 class FakeTranslator:
-    def __init__(self, result: str | Exception = "Завтра 12 °C.") -> None:
-        self.result = result
-        self.texts: list[str] = []
+    """Ukrainian gets `result`; Polish gets `polish`. Records each (text, target)."""
 
-    async def to_ukrainian(self, text: str) -> str:
-        self.texts.append(text)
+    def __init__(self, result: str | Exception = "Завтра 12 °C.", polish: str = "Jutro 12 °C.") -> None:
+        self.result = result
+        self.polish = polish
+        self.calls: list[tuple[str, str]] = []
+
+    @property
+    def texts(self) -> list[str]:
+        return [text for text, _ in self.calls]
+
+    async def translate(self, text: str, target: str) -> str:
+        self.calls.append((text, target))
         if isinstance(self.result, Exception):
             raise self.result
-        return self.result
+        return self.polish if target == "pl" else self.result
 
 
 def english_reply_runner(text: str = "Tomorrow 12 °C.", kind: str = "clarify") -> tuple[Any, list[AgentDeps]]:
@@ -515,7 +522,7 @@ async def test_other_languages_are_left_to_the_agent() -> None:
     translator = FakeTranslator()
 
     async with client_for(make_app(run, translator=translator)) as client:
-        response = await client.post("/chat", json={"message": "Pogoda w Lublinie jutro?"})
+        response = await client.post("/chat", json={"message": "¿Qué tiempo hará mañana en Madrid?"})
 
     assert seen[0].reply_in_english is False
     assert translator.texts == []
@@ -557,7 +564,7 @@ def recording_runner() -> tuple[Any, list[tuple[str, AgentDeps]]]:
         ({"message": "What's the weather now?", "place": "Vinnytsia"}, False),
         ({"message": "Какая погода в Москве?", "locale": "uk-UA"}, True),  # any Cyrillic: Russian too
         ({"message": "What's the weather now?", "place": "Москва"}, True),
-        ({"message": "Pogoda w Lublinie jutro?", "locale": "uk-UA"}, False),
+        ({"message": "What's the weather in Lublin?", "locale": "uk-UA"}, False),
     ],
 )
 async def test_the_translator_runs_when_any_field_has_cyrillic(payload: dict[str, str], translated: bool) -> None:
@@ -570,6 +577,27 @@ async def test_the_translator_runs_when_any_field_has_cyrillic(payload: dict[str
     assert seen[0][1].reply_in_english is translated
     assert translator.texts == (["Tomorrow 12 °C."] if translated else [])
     assert response.json()["text"] == ("Завтра 12 °C." if translated else "Tomorrow 12 °C.")
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"message": "What's the weather in Puławy tomorrow?"},
+        {"message": "What's the weather tomorrow?", "place": "Kraków"},
+        {"message": "Pogoda w Lublinie jutro?"},
+    ],
+)
+async def test_polish_gets_an_english_run_and_a_polish_translation(payload: dict[str, str]) -> None:
+    run, seen = recording_runner()
+    translator = FakeTranslator()
+
+    async with client_for(make_app(run, translator=translator)) as client:
+        response = await client.post("/chat", json=payload)
+
+    assert seen[0][1].reply_in_english is True
+    assert seen[0][1].language == "pl"
+    assert translator.calls == [("Tomorrow 12 °C.", "pl")]
+    assert response.json()["text"] == "Jutro 12 °C."
 
 
 async def test_the_agent_is_told_the_picked_language() -> None:
