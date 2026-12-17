@@ -21,10 +21,12 @@ from weather_agent.agent import (
     USAGE_LIMITS,
     AgentDeps,
     AgentResult,
+    Reply,
     ToolFailure,
     Turn,
     ask,
     build_agent,
+    fetched_forecast_this_turn,
     has_cyrillic,
     history_messages,
     reply_language_hint,
@@ -355,3 +357,64 @@ async def test_a_capped_run_with_history_keeps_only_this_turns_messages() -> Non
 
     assert result.reply.kind == "error"
     assert texts(result.messages) == [("user", "Puławy")]
+
+
+INVENTED = reply("answer", "Tomorrow in Puławy: 3.1 to 7.4 °C.")
+
+
+def answers_first_then_looks_up(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+    """A model that answers from thin air once, then does it properly after being told off."""
+    steps = (INVENTED, SEARCH, FORECAST, reply("answer", "Overcast, -1 to 2 °C."))
+    turn = sum(isinstance(message, ModelResponse) for message in messages)
+    return ModelResponse(parts=[steps[min(turn, len(steps) - 1)]])
+
+
+async def test_an_answer_without_a_forecast_is_sent_back_to_the_model() -> None:
+    provider = FakeWeatherProvider()
+
+    result = await run_agent(answers_first_then_looks_up, deps_for(provider))
+
+    assert result.reply == Reply(kind="answer", text="Overcast, -1 to 2 °C.")
+    assert provider.searches == ["Puławy"]
+    told = [part for part in retried(result) if part.tool_name == "final_reply"]
+    assert len(told) == 1
+    assert "weather_get_forecast returned no data in this turn" in str(told[0].content)
+
+
+async def test_a_model_that_keeps_inventing_answers_gets_an_error_reply() -> None:
+    result = await run_agent(scripted(INVENTED), deps_for(FakeWeatherProvider()))
+
+    assert result.reply.kind == "error"
+    assert result.messages  # kept for diagnosis
+
+
+async def test_a_reply_that_is_not_an_answer_needs_no_forecast() -> None:
+    result = await run_agent(scripted(reply("clarify", "Which Puławy?")), deps_for(FakeWeatherProvider()))
+
+    assert result.reply == Reply(kind="clarify", text="Which Puławy?")
+
+
+async def test_a_failed_forecast_does_not_count_as_one() -> None:
+    provider = FakeWeatherProvider(error=RateLimitedError("slow down"))
+
+    result = await run_agent(scripted(SEARCH, FORECAST, INVENTED), deps_for(provider))
+
+    assert result.reply.kind == "error"  # it kept answering after the tool failed
+
+
+async def test_a_forecast_from_an_earlier_turn_does_not_count() -> None:
+    first = await run_agent(
+        scripted(SEARCH, FORECAST, reply("answer", "Overcast, -1 to 2 °C.")), deps_for(FakeWeatherProvider())
+    )
+    later = [*first.messages, ModelRequest(parts=[UserPromptPart("And the day after?")])]
+
+    assert fetched_forecast_this_turn(first.messages)
+    assert not fetched_forecast_this_turn(later)
+
+
+async def test_the_guard_can_be_turned_off_for_grader_self_tests() -> None:
+    agent = build_agent(FunctionModel(scripted(INVENTED)), HAIKU, guard_answers=False)
+
+    result = await ask(agent, "What's the weather in Puławy tomorrow?", deps_for(FakeWeatherProvider()))
+
+    assert result.reply.kind == "answer"

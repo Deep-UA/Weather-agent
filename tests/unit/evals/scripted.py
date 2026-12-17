@@ -86,7 +86,8 @@ def script_for(
 
 
 async def run_scripted(inputs: EvalInput, spec: CaseSpec, variation: Variation = ORACLE) -> AgentResult:
-    agent = build_agent(FunctionModel(script_for(inputs, spec, variation)), HAIKU)
+    # Without the agent's answer guard: these runs prove the graders catch a fault on their own.
+    agent = build_agent(FunctionModel(script_for(inputs, spec, variation)), HAIKU, guard_answers=False)
     return await ask(agent, inputs.question, deps_for(inputs), history=inputs.history)
 
 
