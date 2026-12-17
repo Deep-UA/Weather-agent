@@ -4,7 +4,15 @@ from collections.abc import Callable
 from datetime import UTC, date, datetime
 
 import pytest
-from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, ToolCallPart, ToolReturnPart, UserPromptPart
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelRequest,
+    ModelResponse,
+    TextPart,
+    ToolCallPart,
+    ToolReturnPart,
+    UserPromptPart,
+)
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from tests.support.fakes import FIXTURE_DAY, PULAWY, FakeWeatherProvider
@@ -14,9 +22,11 @@ from weather_agent.agent import (
     AgentDeps,
     AgentResult,
     ToolFailure,
+    Turn,
     ask,
     build_agent,
     has_cyrillic,
+    history_messages,
     reply_language_hint,
 )
 from weather_agent.model import HAIKU, ModelProfile
@@ -256,3 +266,92 @@ async def test_two_failed_searches_still_leave_room_for_the_forecast_and_the_rep
 )
 def test_has_cyrillic_looks_at_every_field(texts: tuple[str | None, ...], expected: bool) -> None:
     assert has_cyrillic(*texts) is expected
+
+
+SPRINGFIELD_TURNS = (
+    Turn("user", "What's the weather tomorrow?"),
+    Turn("assistant", "Which place do you mean?"),
+)
+
+
+def texts(messages: list[ModelMessage]) -> list[tuple[str, str]]:
+    """Each user prompt and text reply in the messages, in order."""
+    found = []
+    for message in messages:
+        for part in message.parts:
+            if isinstance(part, UserPromptPart) and isinstance(part.content, str):
+                found.append(("user", part.content))
+            elif isinstance(part, TextPart):
+                found.append(("assistant", part.content))
+    return found
+
+
+def test_history_becomes_alternating_text_messages() -> None:
+    messages = history_messages(SPRINGFIELD_TURNS)
+
+    assert [type(message) for message in messages] == [ModelRequest, ModelResponse]
+    assert texts(messages) == [("user", "What's the weather tomorrow?"), ("assistant", "Which place do you mean?")]
+
+
+@pytest.mark.parametrize(
+    "turns",
+    [
+        (Turn("assistant", "Hello!"),),  # a reply without a question
+        (Turn("user", "Weather in Kraków?"),),  # a question left without a reply (Stop)
+        (),
+    ],
+    ids=["leading-reply", "unanswered-question", "empty"],
+)
+def test_turns_without_a_partner_are_dropped(turns: tuple[Turn, ...]) -> None:
+    assert history_messages(turns) == []
+
+
+def test_a_question_without_a_reply_gives_way_to_the_next_one() -> None:
+    turns = (Turn("user", "Weather in Kraków?"), *SPRINGFIELD_TURNS)
+
+    assert texts(history_messages(turns)) == texts(history_messages(SPRINGFIELD_TURNS))
+
+
+def answer_after_history(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+    """A model that counts only this turn's responses: earlier turns' replies are plain text."""
+    turn = sum(
+        isinstance(message, ModelResponse) and any(isinstance(part, ToolCallPart) for part in message.parts)
+        for message in messages
+    )
+    steps = (SEARCH, FORECAST, reply("answer", "Overcast, -1 to 2 °C."))
+    return ModelResponse(parts=[steps[min(turn, len(steps) - 1)]])
+
+
+async def test_the_model_sees_earlier_turns_before_the_question() -> None:
+    seen: list[list[ModelMessage]] = []
+
+    def model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        seen.append(list(messages))
+        return answer_after_history(messages, info)
+
+    agent = build_agent(FunctionModel(model), HAIKU)
+    await ask(agent, "Puławy", deps_for(FakeWeatherProvider()), history=SPRINGFIELD_TURNS)
+
+    assert texts(seen[0]) == [
+        ("user", "What's the weather tomorrow?"),
+        ("assistant", "Which place do you mean?"),
+        ("user", "Puławy"),
+    ]
+
+
+async def test_the_result_holds_only_this_turns_messages() -> None:
+    agent = build_agent(FunctionModel(answer_after_history), HAIKU)
+
+    result = await ask(agent, "Puławy", deps_for(FakeWeatherProvider()), history=SPRINGFIELD_TURNS)
+
+    assert result.reply.kind == "answer"
+    assert texts(result.messages) == [("user", "Puławy")]
+
+
+async def test_a_capped_run_with_history_keeps_only_this_turns_messages() -> None:
+    agent = build_agent(FunctionModel(scripted(SEARCH)), HAIKU)  # searches forever
+
+    result = await ask(agent, "Puławy", deps_for(FakeWeatherProvider()), history=SPRINGFIELD_TURNS)
+
+    assert result.reply.kind == "error"
+    assert texts(result.messages) == [("user", "Puławy")]

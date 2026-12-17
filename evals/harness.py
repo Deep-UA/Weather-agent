@@ -25,7 +25,7 @@ def deps_for(inputs: EvalInput) -> AgentDeps:
 
 def make_task(agent: Agent[AgentDeps, Reply]) -> Callable[[EvalInput], Awaitable[AgentResult]]:
     async def run_case(inputs: EvalInput) -> AgentResult:
-        return await ask(agent, inputs.question, deps_for(inputs))
+        return await ask(agent, inputs.question, deps_for(inputs), history=inputs.history)
 
     return run_case
 

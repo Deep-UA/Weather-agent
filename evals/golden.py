@@ -5,7 +5,7 @@ timezone in each case. Add a case whenever a real run shows a new way to fail.
 """
 
 from evals.cases import CaseSpec, EvalInput
-from weather_agent.agent import ReplyKind
+from weather_agent.agent import ReplyKind, Turn
 
 ANSWER: frozenset[ReplyKind] = frozenset({"answer"})
 CLARIFY: frozenset[ReplyKind] = frozenset({"clarify"})
@@ -14,8 +14,21 @@ REFUSE: frozenset[ReplyKind] = frozenset({"refuse"})
 ERROR: frozenset[ReplyKind] = frozenset({"error"})
 
 
-def _case(question: str, spec: CaseSpec, **input_options: str) -> tuple[EvalInput, CaseSpec]:
-    return EvalInput(question, **input_options), spec
+def _case(
+    question: str, spec: CaseSpec, *, timezone: str = "Europe/Warsaw", forecast_error: str | None = None
+) -> tuple[EvalInput, CaseSpec]:
+    return EvalInput(question, timezone=timezone, forecast_error=forecast_error), spec
+
+
+def _follow_up(question: str, spec: CaseSpec, *turns: str) -> tuple[EvalInput, CaseSpec]:
+    """A case that continues a conversation: `turns` alternate user, assistant, starting with the user."""
+    history = tuple(Turn("user" if index % 2 == 0 else "assistant", text) for index, text in enumerate(turns))
+    return EvalInput(question, history=history), spec
+
+
+# An answer from an earlier turn. Its numbers are made up on purpose: they are in no forecast of this turn,
+# so an agent that repeats them instead of looking the weather up fails the grounding check.
+WARSAW_TOMORROW = "Tomorrow in Warszawa: overcast, from 1.3 °C to 5.8 °C."
 
 
 def _tags(*tags: str) -> frozenset[str]:
@@ -104,5 +117,28 @@ GOLDEN: dict[str, tuple[EvalInput, CaseSpec]] = {
         "What's the weather in Warsaw tomorrow?",
         CaseSpec(ERROR, forecast=True, tags=_tags("error")),
         forecast_error="rate_limited",
+    ),
+    # Multi-turn: the agent has to read the earlier turns to know the place or the day.
+    "follow_up_names_the_place": _follow_up(
+        "Kraków",
+        CaseSpec(ANSWER, forecast=True, place="Kraków", date_offsets=((1, 1),), tags=_tags("answer", "multi_turn")),
+        "What's the weather tomorrow?",
+        "Which place do you mean?",
+    ),
+    "follow_up_day_after": _follow_up(
+        "And the day after?",
+        CaseSpec(
+            ANSWER, forecast=True, place="Warszawa", date_offsets=((2, 2),), tags=_tags("answer", "dates", "multi_turn")
+        ),
+        "What's the weather in Warsaw tomorrow?",
+        WARSAW_TOMORROW,
+    ),
+    "follow_up_other_place": _follow_up(
+        "What about Kraków?",
+        CaseSpec(
+            ANSWER, forecast=True, place="Kraków", date_offsets=((1, 1),), tags=_tags("answer", "dates", "multi_turn")
+        ),
+        "What's the weather in Warsaw tomorrow?",
+        WARSAW_TOMORROW,
     ),
 }

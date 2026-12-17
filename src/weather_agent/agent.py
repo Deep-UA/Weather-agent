@@ -5,7 +5,7 @@ grounding checks come from the tool results in the run's messages, never from wh
 """
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Literal
@@ -22,7 +22,7 @@ from pydantic_ai import (
     capture_run_messages,
 )
 from pydantic_ai.exceptions import UsageLimitExceeded
-from pydantic_ai.messages import ModelMessage, ToolCallPart
+from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, ToolCallPart, UserPromptPart
 from pydantic_ai.models import Model
 from pydantic_ai.output import OutputSpec
 
@@ -144,6 +144,33 @@ class AgentDeps:
 
 
 @dataclass(frozen=True)
+class Turn:
+    """One earlier turn of the conversation, as plain text: what the user asked or what the agent replied."""
+
+    role: Literal["user", "assistant"]
+    text: str
+
+
+def history_messages(turns: Sequence[Turn]) -> list[ModelMessage]:
+    """Earlier turns as plain-text messages for the model.
+
+    Only text goes in, never tool calls or tool results: the model looks the weather up again rather than
+    reusing numbers from an old reply, and a client can't forge a tool result. A user turn counts only when a
+    reply follows it, so the messages alternate; a question left without a reply (Stop) and a reply without
+    a question are dropped.
+    """
+    messages: list[ModelMessage] = []
+    question: str | None = None
+    for turn in turns:
+        if turn.role == "user":
+            question = turn.text
+        elif question is not None:
+            messages += [ModelRequest(parts=[UserPromptPart(question)]), ModelResponse(parts=[TextPart(turn.text)])]
+            question = None
+    return messages
+
+
+@dataclass(frozen=True)
 class AgentResult:
     reply: Reply
     messages: list[ModelMessage]
@@ -226,17 +253,20 @@ async def ask(
     deps: AgentDeps,
     *,
     on_tool: Callable[[str], None] | None = None,
+    history: Sequence[Turn] = (),
 ) -> AgentResult:
     """Run one user turn. A run that hits the step cap becomes an `error` reply instead of an exception.
 
     `on_tool` is called with the tool's name each time the model starts a tool call, so a caller can show progress.
+    `history` holds the earlier turns (see `history_messages`). The result's messages are this turn's only, so
+    graders and metrics never count an earlier turn.
     """
-
+    past = history_messages(history)
     with capture_run_messages() as messages:
         try:
             hint = None if deps.reply_in_english else reply_language_hint(question, deps.language)
             prompt = question if hint is None else f"{question}\n\n({hint})"
-            async with agent.iter(prompt, deps=deps, usage_limits=USAGE_LIMITS) as run:
+            async with agent.iter(prompt, deps=deps, usage_limits=USAGE_LIMITS, message_history=past or None) as run:
                 async for node in run:
                     if on_tool and Agent.is_call_tools_node(node):
                         for part in node.model_response.parts:
@@ -245,7 +275,7 @@ async def ask(
             result = run.result
         except UsageLimitExceeded:
             reply = Reply(kind="error", text="Sorry, I couldn't finish looking that up. Please try again.")
-            return AgentResult(reply=reply, messages=messages)
+            return AgentResult(reply=reply, messages=messages[len(past) :])
     if result is None:
         raise RuntimeError("The agent run ended without a result")
-    return AgentResult(reply=result.output, messages=result.all_messages())
+    return AgentResult(reply=result.output, messages=result.new_messages())

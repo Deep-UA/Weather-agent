@@ -57,7 +57,11 @@ def script_for(
     start, end = start + timedelta(days=variation.shift_days), end + timedelta(days=variation.shift_days)
 
     def run(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-        turn = sum(isinstance(message, ModelResponse) for message in messages)
+        # Earlier turns' replies are plain text; only this turn's responses carry tool calls.
+        turn = sum(
+            isinstance(message, ModelResponse) and any(isinstance(part, ToolCallPart) for part in message.parts)
+            for message in messages
+        )
         if fetch and turn == 0:
             return ModelResponse(parts=[ToolCallPart("geo_search_location", {"query": variation.search or place.name})])
         if fetch and turn == 1 and not variation.stop_after_search:
@@ -83,7 +87,7 @@ def script_for(
 
 async def run_scripted(inputs: EvalInput, spec: CaseSpec, variation: Variation = ORACLE) -> AgentResult:
     agent = build_agent(FunctionModel(script_for(inputs, spec, variation)), HAIKU)
-    return await ask(agent, inputs.question, deps_for(inputs))
+    return await ask(agent, inputs.question, deps_for(inputs), history=inputs.history)
 
 
 def grade_all(result: AgentResult, inputs: EvalInput, spec: CaseSpec) -> dict[str, Verdict]:

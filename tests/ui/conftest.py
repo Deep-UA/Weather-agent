@@ -94,7 +94,7 @@ async def scripted_agent(question: str, deps: AgentDeps, on_tool: Any, cancelled
 def live_service() -> Iterator[LiveService]:
     service = LiveService(url="")
 
-    async def run(question: str, deps: AgentDeps, on_tool: Any) -> Reply:
+    async def run(question: str, deps: AgentDeps, on_tool: Any, history: Any = ()) -> Reply:
         service.runs.append((question, deps))
         return await scripted_agent(question, deps, on_tool, service.cancelled)
 
