@@ -106,14 +106,32 @@ To look at the page without a model, serve the static folder and use the recorde
 ```bash
 uv run pytest                 # zero-token tier: no network, no model; what PR CI runs
 uv run pytest -m live         # against the real Open-Meteo API (needs internet)
+uv run pytest -m local        # one golden case end to end on WEATHER_MODEL (needs Ollama)
 ```
 
-The default run blocks all network access and real model requests. Tests marked `live`, `llm` or `smoke` are
-excluded unless you select them with `-m`. Full PR checks, as CI runs them:
+The default run blocks all network access and real model requests. Tests marked `live`, `llm`, `smoke` or
+`local` are excluded unless you select them with `-m`. Full PR checks, as CI runs them:
 
 ```bash
 uv run ruff format --check . && uv run ruff check . && uv run mypy && uv run pytest
 ```
+
+## Evaluate a model
+
+`evals/` grades the agent on the golden cases over a frozen world: a fixed clock and made-up but fixed
+forecasts, so the model is the only thing that changes between runs. The runner calls the real model and
+nothing else:
+
+```bash
+uv run python -m evals.run --list                                   # the cases that would run; no model
+uv run python -m evals.run --profile ollama:gemma4:26b --repeat 3     # every case, 3 trials each
+uv run python -m evals.run --profile anthropic:haiku --tags multi_turn
+uv run python -m evals.run --profile ollama:qwen3:4b --cases tomorrow_english --repeat 1
+```
+
+It prints a table (pass^k per case, which grader failed, median seconds) and writes the full report as JSON
+to `evals/reports/`. A case passes pass^k only when all k trials pass every grader. Repeat `--profile` to run
+several models one after another; they never run at the same time.
 
 ## Data and attribution
 

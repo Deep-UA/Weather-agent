@@ -35,4 +35,4 @@ jobs:
       - name: Type-check
         run: uv run mypy
       - name: Tests
-        run: uv run pytest -m "not llm and not live and not smoke"
+        run: uv run pytest -m "not llm and not live and not smoke and not local"

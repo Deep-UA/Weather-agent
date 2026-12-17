@@ -158,7 +158,8 @@ def grade_grounding(result: AgentResult, inputs: EvalInput) -> Verdict:
 
 
 def run_metrics(result: AgentResult) -> dict[str, int]:
-    """Cost of the run: model requests, tool calls, retries, tokens."""
+    """Cost of the run: model requests, tool calls, retries, tokens, and responses cut off at `max_tokens`
+    (a thinking model can spend its whole budget before it replies; that is its own kind of failure)."""
     responses = [message for message in result.messages if isinstance(message, ModelResponse)]
     returns = [part for message in result.messages for part in message.parts if isinstance(part, ToolReturnPart)]
     return {
@@ -167,4 +168,5 @@ def run_metrics(result: AgentResult) -> dict[str, int]:
         "retries": sum(part.retry is not None for part in returns),
         "input_tokens": sum(response.usage.input_tokens for response in responses),
         "output_tokens": sum(response.usage.output_tokens for response in responses),
+        "truncated": sum(response.finish_reason == "length" for response in responses),
     }
