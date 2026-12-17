@@ -189,6 +189,7 @@ def summarize(
                 "kind": trial.output.reply.kind,
                 "text": trial.output.reply.text,
                 "tool_calls": tool_calls(trial.output),
+                "failure": trial.output.failure,  # why the run gave up, when the reply is the stock error
             }
         )
         for name, score in trial.scores.items():
@@ -242,6 +243,8 @@ def render(summary: ProfileSummary) -> str:
         for reply in case.replies:
             if not reply["passed"]:
                 lines.append(f"failed {case.name}: [{reply['kind']}] {reply['text'][:200]}")
+                if reply["failure"]:
+                    lines.append(f"  gave up: {reply['failure'][:200]}")
     return "\n".join(lines)
 
 

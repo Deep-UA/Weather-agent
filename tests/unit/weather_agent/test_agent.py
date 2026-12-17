@@ -418,3 +418,33 @@ async def test_the_guard_can_be_turned_off_for_grader_self_tests() -> None:
     result = await ask(agent, "What's the weather in Puławy tomorrow?", deps_for(FakeWeatherProvider()))
 
     assert result.reply.kind == "answer"
+
+
+async def test_an_answer_without_numbers_needs_no_forecast() -> None:
+    result = await run_agent(scripted(reply("answer", "You're welcome!")), deps_for(FakeWeatherProvider()))
+
+    assert result.reply == Reply(kind="answer", text="You're welcome!")
+    assert result.failure is None
+
+
+async def test_a_run_that_gives_up_keeps_the_cause_and_logs_it(caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level("WARNING", logger="weather_agent.agent"):
+        result = await run_agent(scripted(INVENTED), deps_for(FakeWeatherProvider()))
+
+    assert result.reply.kind == "error"
+    assert result.failure is not None
+    assert result.failure.startswith("UnexpectedModelBehavior: Exceeded maximum output retries")
+    assert result.failure in caplog.text
+
+
+async def test_one_more_output_fix_is_allowed_after_the_guard() -> None:
+    bad_kind = ToolCallPart("final_reply", {"kind": "weather", "text": "x"})
+    steps = (INVENTED, SEARCH, FORECAST, bad_kind, reply("answer", "Overcast, -1 to 2 °C."))
+
+    def model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        turn = sum(isinstance(message, ModelResponse) for message in messages)
+        return ModelResponse(parts=[steps[min(turn, len(steps) - 1)]])
+
+    result = await run_agent(model, deps_for(FakeWeatherProvider()))
+
+    assert result.reply == Reply(kind="answer", text="Overcast, -1 to 2 °C.")

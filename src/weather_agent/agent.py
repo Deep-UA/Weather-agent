@@ -4,6 +4,7 @@ The reply's `kind` lets tests check behaviour exactly (answer, clarify, refuse, 
 grounding checks come from the tool results in the run's messages, never from what the model reports.
 """
 
+import logging
 import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -40,6 +41,8 @@ from weather_core.dates import local_today
 from weather_core.errors import InvalidRequestError, WeatherError
 from weather_core.models import Forecast, Units
 from weather_core.provider import WeatherProvider
+
+logger = logging.getLogger(__name__)
 
 # A normal answer takes three requests: search, forecast, reply. The rest is room for a clarification or
 # corrected tool calls. A name in another alphabet ("Пулави") matches nothing, and a small model may need
@@ -215,6 +218,9 @@ def history_messages(turns: Sequence[Turn]) -> list[ModelMessage]:
 class AgentResult:
     reply: Reply
     messages: list[ModelMessage]
+    # Set when the run gave up (step cap, retries used up, a reply the model client couldn't read) and the
+    # reply is the stock error: the exception, so logs and eval reports keep the cause.
+    failure: str | None = None
 
 
 def _output_type(mode: OutputMode) -> OutputSpec[Reply]:
@@ -234,7 +240,9 @@ def build_agent(model: Model, profile: ModelProfile, *, guard_answers: bool = Tr
         output_type=_output_type(profile.output_mode),
         instructions=INSTRUCTIONS,
         model_settings=profile.settings,
-        retries=1,
+        # One retry per tool call; two for the reply, since the answer guard below may send one back and the
+        # model may still need one more fix after it.
+        retries={"tools": 1, "output": 2},
     )
 
     # Registered after the static instructions, so the parts that change come last and the rest of the
@@ -258,7 +266,9 @@ def build_agent(model: Model, profile: ModelProfile, *, guard_answers: bool = Tr
     def answer_only_from_this_turns_forecast(ctx: RunContext[AgentDeps], reply: Reply) -> Reply:
         """A guard in code for what the instructions ask: an answer needs a forecast fetched in this turn.
         Small models, given an earlier answer in the history, sometimes reply with invented numbers instead."""
-        if guard_answers and reply.kind == "answer" and not fetched_forecast_this_turn(ctx.messages):
+        # Only answers with numbers: "You're welcome" or "I used Warszawa" need no forecast.
+        has_numbers = re.search(r"\d", reply.text) is not None
+        if guard_answers and reply.kind == "answer" and has_numbers and not fetched_forecast_this_turn(ctx.messages):
             raise ModelRetry(NO_FORECAST_THIS_TURN)
         return reply
 
@@ -325,10 +335,13 @@ async def ask(
                             if isinstance(part, ToolCallPart) and part.tool_name in TOOL_NAMES:
                                 on_tool(part.tool_name)
             result = run.result
-        except (UsageLimitExceeded, UnexpectedModelBehavior):
-            # The step cap, or retries used up (an answer still without a forecast, tool arguments still wrong).
+        except (UsageLimitExceeded, UnexpectedModelBehavior) as error:
+            # The step cap, retries used up (an answer still without a forecast, tool arguments still wrong), or a
+            # response the model client couldn't use. The user gets the stock error; the cause is logged and kept.
+            failure = f"{type(error).__name__}: {error}"
+            logger.warning("agent run gave up: %s", failure)
             reply = Reply(kind="error", text="Sorry, I couldn't finish looking that up. Please try again.")
-            return AgentResult(reply=reply, messages=messages[len(past) :])
+            return AgentResult(reply=reply, messages=messages[len(past) :], failure=failure)
     if result is None:
         raise RuntimeError("The agent run ended without a result")
     return AgentResult(reply=result.output, messages=result.new_messages())
