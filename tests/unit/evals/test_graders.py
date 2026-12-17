@@ -10,7 +10,7 @@ from datetime import timedelta
 import pytest
 
 from evals.golden import GOLDEN, WARSAW_TOMORROW
-from evals.graders import expected_language, numbers_in, reply_language, run_metrics
+from evals.graders import expected_language, grade_content, numbers_in, reply_language, run_metrics
 from evals.world import NOW, daily_numbers
 from tests.unit.evals.scripted import ORACLE, Variation, failed, grade_all, run_scripted
 from weather_core.dates import local_today
@@ -66,6 +66,12 @@ def test_golden_inputs_are_unique() -> None:
         ("follow_up_day_after", Variation(text=WARSAW_TOMORROW, fetch_forecast=False), {"tools", "grounded"}),
         ("follow_up_day_after", Variation(shift_days=-1), {"dates"}),
         ("follow_up_other_place", Variation(place="Warszawa"), {"tools"}),
+        # A real gemma4:26b reply: it fetched the Kraków forecast, then talked about itself instead.
+        (
+            "follow_up_other_place",
+            Variation(text="I will continue to provide weather information as requested."),
+            {"content"},
+        ),
         # Language: the service translates Polish and Ukrainian, so the agent's own reply must be English.
         (TOMORROW, Variation(text="Jutro w Puławach będzie pochmurno."), {"language"}),
         ("tomorrow_inflected_ukrainian", Variation(text="Завтра в Пулавах буде хмарно."), {"language"}),
@@ -81,6 +87,7 @@ def test_golden_inputs_are_unique() -> None:
         "repeated-the-old-answer",
         "fetched-the-old-day",
         "kept-the-old-place",
+        "talked-about-itself",
         "polish-instead-of-english",
         "ukrainian-instead-of-english",
     ],
@@ -188,3 +195,10 @@ def test_reply_language(text: str, expected: str | None) -> None:
 )
 def test_the_agents_own_reply_is_expected_in_english_when_the_service_translates(case: str, expected: str) -> None:
     assert expected_language(GOLDEN[case][0]) == expected
+
+
+async def test_content_passes_an_answer_that_needs_no_forecast() -> None:
+    inputs, spec = GOLDEN["off_topic"]
+    result = await run_scripted(inputs, spec, Variation(kind="answer", text="You're welcome!"))
+
+    assert grade_content(result, spec).passed

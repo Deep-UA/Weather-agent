@@ -43,6 +43,7 @@ async def test_a_correct_agent_passes_every_check_on_every_case() -> None:
         "tools",
         "dates",
         "grounded",
+        "content",
         "language",
     }
 

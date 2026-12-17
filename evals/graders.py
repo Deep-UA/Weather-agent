@@ -15,7 +15,14 @@ from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart, Tool
 
 from evals.cases import CaseSpec, EvalInput
 from evals.world import NOW, PLACES, normalize
-from weather_agent.agent import AgentResult, detect_language, has_cyrillic, pick_language, translation_target
+from weather_agent.agent import (
+    AgentResult,
+    detect_language,
+    has_cyrillic,
+    mentions_weather,
+    pick_language,
+    translation_target,
+)
 from weather_core.dates import local_today
 from weather_core.models import Forecast
 
@@ -155,6 +162,19 @@ def grade_grounding(result: AgentResult, inputs: EvalInput) -> Verdict:
     if not forecasts and numbers_in(result.reply.text):
         return Verdict(False, "an answer with numbers, but no forecast was fetched")
     return Verdict(True)
+
+
+def grade_content(result: AgentResult, spec: CaseSpec) -> Verdict:
+    """An answer that should carry a forecast says something about the weather: a number or a weather word.
+    `grounded` passes an answer with no numbers at all, so this catches a reply such as "I will continue to
+    provide weather information as requested." after a forecast was fetched."""
+    if result.reply.kind != "answer":
+        return Verdict(True, "not an answer")
+    if spec.forecast is not True and not _successful_forecasts(result.messages):
+        return Verdict(True, "no forecast expected or fetched")
+    if mentions_weather(result.reply.text):
+        return Verdict(True)
+    return Verdict(False, "an answer with no weather in it")
 
 
 # Common words that tell an English reply from a Polish one. Polish letters alone don't: an English reply
