@@ -27,6 +27,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from pydantic_ai.messages import ModelResponse, ToolCallPart
 from pydantic_evals import Dataset
 from pydantic_evals.reporting import EvaluationReport
 
@@ -54,6 +55,8 @@ class CaseSummary:
     seconds: list[float]
     metrics: dict[str, float]  # mean per trial, over trials that finished
     truncated: int = 0  # trials where a model response stopped at max_tokens
+    # What each finished trial did, so a failure can be read without running it again.
+    replies: list[dict[str, Any]] = field(default_factory=list)
 
     @property
     def pass_k(self) -> bool:
@@ -128,6 +131,17 @@ async def evaluate(
     return await dataset.evaluate(task, name=name, repeat=repeat, max_concurrency=1, progress=progress)
 
 
+def tool_calls(result: AgentResult) -> list[str]:
+    """Each tool call of the run as `name(arguments)`, in order."""
+    return [
+        f"{part.tool_name}({part.args_as_json_str()})"
+        for message in result.messages
+        if isinstance(message, ModelResponse)
+        for part in message.parts
+        if isinstance(part, ToolCallPart)
+    ]
+
+
 def summarize(
     report: EvaluationReport[EvalInput, AgentResult, CaseSpec],
     dataset: Dataset[EvalInput, AgentResult, CaseSpec],
@@ -160,8 +174,17 @@ def summarize(
         failed = {name: result for name, result in trial.assertions.items() if not result.value}
         for name, result in failed.items():
             summary.grader_failures.setdefault(name, []).append(result.reason or "")
-        if not failed and not trial.evaluator_failures:
+        passed = not failed and not trial.evaluator_failures
+        if passed:
             summary.passed += 1
+        summary.replies.append(
+            {
+                "passed": passed,
+                "kind": trial.output.reply.kind,
+                "text": trial.output.reply.text,
+                "tool_calls": tool_calls(trial.output),
+            }
+        )
         for name, score in trial.scores.items():
             metric_values[summary.name][name].append(float(score.value))
         if "truncated" in trial.scores and float(trial.scores["truncated"].value) > 0:
@@ -209,6 +232,10 @@ def render(summary: ProfileSummary) -> str:
         f"graders (of graded trials): {graders} · median run: {median}",
     ]
     lines += [f"error: {error[:200]}" for error in errors[:3]]
+    for case in summary.cases:
+        for reply in case.replies:
+            if not reply["passed"]:
+                lines.append(f"failed {case.name}: [{reply['kind']}] {reply['text'][:200]}")
     return "\n".join(lines)
 
 

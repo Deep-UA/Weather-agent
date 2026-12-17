@@ -103,6 +103,12 @@ async def test_the_report_is_written_as_json_and_printed_as_a_table(tmp_path: Pa
     assert saved["totals"]["pass_k"] == 1
     assert [(case["name"], case["pass_k"]) for case in saved["cases"]] == [("today", False), ("off_topic", True)]
     assert "dates x2" in table
+    # The failed trials' replies and tool calls are kept, so a failure can be read without a rerun.
+    reply = saved["cases"][0]["replies"][0]
+    assert reply["passed"] is False
+    assert reply["kind"] == "answer"
+    assert reply["tool_calls"][0].startswith("geo_search_location(")
+    assert f"failed today: [answer] {reply['text']}" in table
     assert "pass^k: 1/2 cases" in table
 
 
