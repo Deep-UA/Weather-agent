@@ -174,7 +174,13 @@ def summarize(
         failed = {name: result for name, result in trial.assertions.items() if not result.value}
         for name, result in failed.items():
             summary.grader_failures.setdefault(name, []).append(result.reason or "")
-        passed = not failed and not trial.evaluator_failures
+        # A grader that crashed is a broken eval, not a model failure: report it as an error, not as graded.
+        crashed = "; ".join(
+            f"evaluator {failure.name}: {failure.error_message}" for failure in trial.evaluator_failures
+        )
+        if crashed:
+            summary.errors.append(crashed)
+        passed = not failed and not crashed
         if passed:
             summary.passed += 1
         summary.replies.append(
@@ -314,9 +320,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("--repeat must be at least 1")
     try:
         dataset = select_cases(args.cases, args.tags)
+        profiles = args.profile or [get_profile().name]  # a bad WEATHER_MODEL is a usage error too
     except ValueError as error:
         parser.error(str(error))
-    profiles = args.profile or [get_profile().name]
     if args.list:
         for case in dataset.cases:
             tags = ", ".join(sorted(case.metadata.tags)) if case.metadata else ""
