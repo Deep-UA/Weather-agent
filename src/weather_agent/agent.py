@@ -91,6 +91,34 @@ NO_FORECAST_THIS_TURN = (
 )
 
 
+# Sent back when an answer, after a forecast was fetched in this turn, says nothing about the weather (a local
+# model once replied "I will continue to provide weather information as requested." instead of the forecast).
+NO_WEATHER_IN_ANSWER = (
+    "Your reply has kind 'answer' but gives no weather. Write the forecast you got from weather_get_forecast "
+    "for the place and days asked about: temperatures, and rain, snow, cloud or wind where it matters."
+)
+
+# Signs that a text talks about the weather: a number, or a word stem for a weather condition (English, Polish,
+# Ukrainian, Russian). "weather" itself is not one: "I can only give weather information" says nothing.
+WEATHER_WORD = re.compile(
+    r"°|\b(?:"
+    r"rain|snow|sleet|hail|drizzle|shower|storm|thunder|cloud|overcast|sunny|sunshine|clear sk|fog|misty?\b|windy?\b|"
+    r"breez|gust|frost|freez|temperature|degree|warm|cold|cool|chilly|hot\b|dry\b|wet\b|humid|precipitation|"
+    r"deszcz|śnieg|grad|mżawk|burz|pochmur|zachmurz|chmur|słońc|słonecz|mgł|wiatr|wiej|przymroz|mróz|mroź|"
+    r"temperatur|stopni|ciepł|zimn|chłodn|opad|"
+    r"дощ|сніг|град|злив|гроз|хмар|сонц|сонячн|туман|вітер|вітр|мороз|температур|градус|тепл|холодн|опад|"
+    r"дожд|снег|облач|пасмурн|солнц|солнечн|ветер|ветр"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def mentions_weather(text: str) -> bool:
+    """Whether a reply says anything about the weather: a number or a weather word. It doesn't check that the
+    numbers are right; the `grounded` grader does that."""
+    return re.search(r"\d", text) is not None or WEATHER_WORD.search(text) is not None
+
+
 def fetched_forecast_this_turn(messages: Sequence[ModelMessage]) -> bool:
     """Whether a forecast call returned data after the user's latest message (earlier turns don't count)."""
     start = 0
@@ -288,12 +316,18 @@ def build_agent(model: Model, profile: ModelProfile, *, guard_answers: bool = Tr
 
     @agent.output_validator
     def answer_only_from_this_turns_forecast(ctx: RunContext[AgentDeps], reply: Reply) -> Reply:
-        """A guard in code for what the instructions ask: an answer needs a forecast fetched in this turn.
-        Small models, given an earlier answer in the history, sometimes reply with invented numbers instead."""
-        # Only answers with numbers: "You're welcome" or "I used Warszawa" need no forecast.
-        has_numbers = re.search(r"\d", reply.text) is not None
-        if guard_answers and reply.kind == "answer" and has_numbers and not fetched_forecast_this_turn(ctx.messages):
+        """A guard in code for what the instructions ask: an answer with weather needs a forecast fetched in
+        this turn, and an answer after a forecast must give it. Small models, given an earlier answer in the
+        history, sometimes reply with invented numbers instead, or, after fetching, with a remark about
+        themselves."""
+        if not guard_answers or reply.kind != "answer":
+            return reply
+        fetched = fetched_forecast_this_turn(ctx.messages)
+        # Only answers with numbers need a forecast: "You're welcome" or "I used Warszawa" don't.
+        if not fetched and re.search(r"\d", reply.text) is not None:
             raise ModelRetry(NO_FORECAST_THIS_TURN)
+        if fetched and not mentions_weather(reply.text):
+            raise ModelRetry(NO_WEATHER_IN_ANSWER)
         return reply
 
     @agent.tool

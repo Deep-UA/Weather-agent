@@ -13,6 +13,7 @@ from evals.cases import CaseSpec, EvalInput
 from evals.graders import (
     Verdict,
     accepted_ranges,
+    grade_content,
     grade_dates,
     grade_grounding,
     grade_kind,
@@ -105,6 +106,7 @@ def grade_all(result: AgentResult, inputs: EvalInput, spec: CaseSpec) -> dict[st
         "tools": grade_tools(result, spec),
         "dates": grade_dates(result, inputs, spec),
         "grounded": grade_grounding(result, inputs),
+        "content": grade_content(result, spec),
         "language": grade_language(result, inputs),
     }
 

@@ -29,6 +29,7 @@ from weather_agent.agent import (
     fetched_forecast_this_turn,
     has_cyrillic,
     history_messages,
+    mentions_weather,
     reply_language_hint,
 )
 from weather_agent.model import HAIKU, ModelProfile
@@ -154,7 +155,9 @@ async def test_wrong_arguments_go_back_to_the_model_with_the_error_message() -> 
     error = DateOutOfRangeError("Forecasts cover at most 16 days ahead; 2027-01-01 is too far.")
     provider = FakeWeatherProvider(error=error)
 
-    result = await run_agent(scripted(SEARCH, FORECAST, FORECAST, reply("answer", "ok")), deps_for(provider))
+    result = await run_agent(
+        scripted(SEARCH, FORECAST, FORECAST, reply("answer", "Overcast, -1 to 2 °C.")), deps_for(provider)
+    )
 
     [retry] = retried(result)
     assert retry.content == str(error)
@@ -425,6 +428,55 @@ async def test_an_answer_without_numbers_needs_no_forecast() -> None:
 
     assert result.reply == Reply(kind="answer", text="You're welcome!")
     assert result.failure is None
+
+
+# What gemma4:26b replied on a real run, after fetching the forecast for "What about Kraków?".
+SELF_TALK = reply("answer", "I will continue to provide weather information as requested.")
+
+
+async def test_an_answer_with_no_weather_after_a_forecast_is_sent_back() -> None:
+    result = await run_agent(
+        scripted(SEARCH, FORECAST, SELF_TALK, reply("answer", "Overcast, -1 to 2 °C.")), deps_for(FakeWeatherProvider())
+    )
+
+    assert result.reply == Reply(kind="answer", text="Overcast, -1 to 2 °C.")
+    told = [part for part in retried(result) if part.tool_name == "final_reply"]
+    assert len(told) == 1
+    assert "gives no weather" in str(told[0].content)
+
+
+async def test_a_model_that_keeps_answering_without_weather_gets_an_error_reply() -> None:
+    result = await run_agent(scripted(SEARCH, FORECAST, SELF_TALK), deps_for(FakeWeatherProvider()))
+
+    assert result.reply.kind == "error"
+    assert result.failure is not None
+
+
+async def test_an_answer_in_words_after_a_forecast_is_enough() -> None:
+    result = await run_agent(
+        scripted(SEARCH, FORECAST, reply("answer", "No rain tomorrow, just clouds.")), deps_for(FakeWeatherProvider())
+    )
+
+    assert result.reply.text == "No rain tomorrow, just clouds."
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Overcast, -1 to 2 °C.", True),
+        ("No rain tomorrow, just clouds.", True),
+        ("It will be windy and cold.", True),
+        ("Jutro w Puławach będzie pochmurno.", True),
+        ("Завтра в Пулавах буде хмарно.", True),
+        ("Завтра в Москве пасмурно.", True),
+        ("I will continue to provide weather information as requested.", False),
+        ("I'm sorry, but I can only respond using my standard text format.", False),
+        ("You're welcome!", False),
+        ("Sorry, that was my mistake.", False),
+    ],
+)
+def test_mentions_weather(text: str, expected: bool) -> None:
+    assert mentions_weather(text) is expected
 
 
 async def test_a_run_that_gives_up_keeps_the_cause_and_logs_it(caplog: pytest.LogCaptureFixture) -> None:

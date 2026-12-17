@@ -38,7 +38,7 @@ from weather_agent.agent import AgentResult, build_agent
 from weather_agent.model import PROFILES, build_model, get_profile
 
 REPORTS_DIR = Path(__file__).parent / "reports"
-GRADERS = ("kind", "tools", "dates", "grounded", "language")
+GRADERS = ("kind", "tools", "dates", "grounded", "content", "language")
 METRICS = ("requests", "tool_calls", "retries", "input_tokens", "output_tokens", "truncated")
 
 type Task = Callable[[EvalInput], Awaitable[AgentResult]]
