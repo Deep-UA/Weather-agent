@@ -209,8 +209,8 @@ async def test_the_reply_is_requested_as_an_output_tool_by_default() -> None:
         ("Какая погода в Москве завтра?", "Отвечай по-русски."),
         ("What's the weather in Варшава tomorrow?", None),  # Ukrainian, Russian or Bulgarian: no guess
         ("Яка погода будет в Москве, какая?", None),  # both languages in it: no guess
-        ("What's the weather in Puławy tomorrow?", None),
-        ("Jaka będzie pogoda w Krakowie jutro?", None),
+        ("What's the weather in Puławy tomorrow?", "Odpowiedz po polsku."),  # a Polish letter in the place name
+        ("Jaka będzie pogoda w Krakowie jutro?", "Odpowiedz po polsku."),
         ("", None),
     ],
 )
@@ -332,31 +332,31 @@ async def test_the_model_sees_earlier_turns_before_the_question() -> None:
         return answer_after_history(messages, info)
 
     agent = build_agent(FunctionModel(model), HAIKU)
-    await ask(agent, "Puławy", deps_for(FakeWeatherProvider()), history=SPRINGFIELD_TURNS)
+    await ask(agent, "Lublin", deps_for(FakeWeatherProvider()), history=SPRINGFIELD_TURNS)
 
     assert texts(seen[0]) == [
         ("user", "What's the weather tomorrow?"),
         ("assistant", "Which place do you mean?"),
-        ("user", "Puławy"),
+        ("user", "Lublin"),
     ]
 
 
 async def test_the_result_holds_only_this_turns_messages() -> None:
     agent = build_agent(FunctionModel(answer_after_history), HAIKU)
 
-    result = await ask(agent, "Puławy", deps_for(FakeWeatherProvider()), history=SPRINGFIELD_TURNS)
+    result = await ask(agent, "Lublin", deps_for(FakeWeatherProvider()), history=SPRINGFIELD_TURNS)
 
     assert result.reply.kind == "answer"
-    assert texts(result.messages) == [("user", "Puławy")]
+    assert texts(result.messages) == [("user", "Lublin")]
 
 
 async def test_a_capped_run_with_history_keeps_only_this_turns_messages() -> None:
     agent = build_agent(FunctionModel(scripted(SEARCH)), HAIKU)  # searches forever
 
-    result = await ask(agent, "Puławy", deps_for(FakeWeatherProvider()), history=SPRINGFIELD_TURNS)
+    result = await ask(agent, "Lublin", deps_for(FakeWeatherProvider()), history=SPRINGFIELD_TURNS)
 
     assert result.reply.kind == "error"
-    assert texts(result.messages) == [("user", "Puławy")]
+    assert texts(result.messages) == [("user", "Lublin")]
 
 
 INVENTED = reply("answer", "Tomorrow in Puławy: 3.1 to 7.4 °C.")

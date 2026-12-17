@@ -11,16 +11,24 @@ from evals import graders
 from evals.cases import CaseSpec, EvalInput
 from evals.golden import GOLDEN
 from evals.world import NOW, WorldProvider
-from weather_agent.agent import AgentDeps, AgentResult, Reply, ask
+from weather_agent.agent import AgentDeps, AgentResult, Reply, ask, pick_language, translation_target
 from weather_core.dates import resolve_timezone
 from weather_core.errors import RateLimitedError
 
 
 def deps_for(inputs: EvalInput) -> AgentDeps:
+    """The deps the service would build, with a translator: a Ukrainian or Polish question gets an English run."""
     error = (
         RateLimitedError("Open-Meteo is rate limiting requests.") if inputs.forecast_error == "rate_limited" else None
     )
-    return AgentDeps(provider=WorldProvider(forecast_error=error), now=NOW, timezone=resolve_timezone(inputs.timezone))
+    language = pick_language(inputs.question)
+    return AgentDeps(
+        provider=WorldProvider(forecast_error=error),
+        now=NOW,
+        timezone=resolve_timezone(inputs.timezone),
+        reply_in_english=translation_target(inputs.question, None, language) is not None,
+        language=language,
+    )
 
 
 def make_task(agent: Agent[AgentDeps, Reply]) -> Callable[[EvalInput], Awaitable[AgentResult]]:
@@ -32,7 +40,7 @@ def make_task(agent: Agent[AgentDeps, Reply]) -> Callable[[EvalInput], Awaitable
 
 @dataclass
 class CodeGraders(Evaluator[EvalInput, AgentResult, CaseSpec]):
-    """Four pass/fail checks and the cost of the run as scores."""
+    """Five pass/fail checks and the cost of the run as scores."""
 
     def evaluate(self, ctx: EvaluatorContext[EvalInput, AgentResult, CaseSpec]) -> EvaluatorOutput:
         spec = ctx.metadata
@@ -43,6 +51,7 @@ class CodeGraders(Evaluator[EvalInput, AgentResult, CaseSpec]):
             "tools": graders.grade_tools(ctx.output, spec),
             "dates": graders.grade_dates(ctx.output, ctx.inputs, spec),
             "grounded": graders.grade_grounding(ctx.output, ctx.inputs),
+            "language": graders.grade_language(ctx.output, ctx.inputs),
         }
         output: dict[str, bool | int | EvaluationReason] = {
             name: EvaluationReason(verdict.passed, verdict.reason or None) for name, verdict in verdicts.items()

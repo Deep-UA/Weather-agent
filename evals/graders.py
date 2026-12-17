@@ -15,7 +15,7 @@ from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart, Tool
 
 from evals.cases import CaseSpec, EvalInput
 from evals.world import NOW, PLACES, normalize
-from weather_agent.agent import AgentResult
+from weather_agent.agent import AgentResult, detect_language, has_cyrillic, pick_language, translation_target
 from weather_core.dates import local_today
 from weather_core.models import Forecast
 
@@ -155,6 +155,65 @@ def grade_grounding(result: AgentResult, inputs: EvalInput) -> Verdict:
     if not forecasts and numbers_in(result.reply.text):
         return Verdict(False, "an answer with numbers, but no forecast was fetched")
     return Verdict(True)
+
+
+# Common words that tell an English reply from a Polish one. Polish letters alone don't: an English reply
+# names "Puławy" too.
+ENGLISH_WORDS = frozenset(
+    {"the", "will", "be", "is", "weather", "tomorrow", "today", "temperature", "temperatures", "with", "and", "from"}
+)
+POLISH_REPLY_WORDS = frozenset(
+    {
+        "będzie",
+        "jutro",
+        "dzisiaj",
+        "pogoda",
+        "temperatura",
+        "temperatury",
+        "pochmurno",
+        "zachmurzenie",
+        "stopni",
+        "wiatr",
+        "opady",
+        "jest",
+        "się",
+        "oraz",
+        "dnia",
+        "od",
+        "maksymalna",
+        "minimalna",
+    }
+)
+
+
+def reply_language(text: str) -> str | None:
+    """ "en", "pl", "uk" or "ru" when the text is clearly in it, else None."""
+    if has_cyrillic(text):
+        return detect_language(text)
+    words = set(re.findall(r"\w+", text.casefold()))
+    english, polish = len(words & ENGLISH_WORDS), len(words & POLISH_REPLY_WORDS)
+    if polish >= 2 and polish > english:
+        return "pl"
+    if english >= 2 and english > polish:
+        return "en"
+    return None
+
+
+def expected_language(inputs: EvalInput) -> str:
+    """The language the agent's own reply should be in: English when the service translates it afterwards (a
+    Ukrainian or Polish question), else the question's language, English by default."""
+    language = pick_language(inputs.question)
+    if translation_target(inputs.question, None, language) is not None:
+        return "en"
+    return language or "en"
+
+
+def grade_language(result: AgentResult, inputs: EvalInput) -> Verdict:
+    """The reply is in the expected language. Text too short to tell passes; only a clear mismatch fails."""
+    expected, found = expected_language(inputs), reply_language(result.reply.text)
+    if found is None or found == expected:
+        return Verdict(True, f"reply language {found or 'unclear'}, expected {expected}")
+    return Verdict(False, f"reply is in {found}, expected {expected}")
 
 
 def run_metrics(result: AgentResult) -> dict[str, int]:

@@ -49,6 +49,7 @@ def test_only_clearly_ukrainian_questions_are_translated(question: str, expected
         ("about 25,000 people", "приблизно 25 000 людей", True),
         ("0 °C and snow", "0 °C, сніг", True),
         ("On 2025-03-14 it was 11 °C.", "14 березня 2025 року було 11 °C.", True),
+        ("On 2025-03-14 it was 11.5 °C.", "14 marca 2025 r. było 11,5 °C.", True),
         ("12 °C at most", "максимум 13 °C", False),
         ("between 2 °C and 9 °C", "від 2 °C", False),
         ("no numbers here", "тут немає чисел", True),
@@ -68,7 +69,7 @@ async def test_the_text_is_sent_to_deepl_with_the_key_and_the_translation_comes_
     route = mock_http.post(DEEPL_FREE_URL, reply_with("Завтра 12 °C."))
 
     async with mock_http.client() as client:
-        text = await DeepLTranslator(client, KEY).to_ukrainian("Tomorrow 12 °C.")
+        text = await DeepLTranslator(client, KEY).translate("Tomorrow 12 °C.", "uk")
 
     assert text == "Завтра 12 °C."
     request = route.calls[0]
@@ -76,11 +77,20 @@ async def test_the_text_is_sent_to_deepl_with_the_key_and_the_translation_comes_
     assert json.loads(request.content) == {"text": ["Tomorrow 12 °C."], "source_lang": "EN", "target_lang": "UK"}
 
 
+async def test_polish_goes_to_deepl_as_pl(mock_http: MockHTTP) -> None:
+    route = mock_http.post(DEEPL_FREE_URL, reply_with("Jutro 12 °C."))
+
+    async with mock_http.client() as client:
+        assert await DeepLTranslator(client, KEY).translate("Tomorrow 12 °C.", "pl") == "Jutro 12 °C."
+
+    assert json.loads(route.calls[0].content)["target_lang"] == "PL"
+
+
 async def test_a_key_without_the_free_suffix_uses_the_pro_host(mock_http: MockHTTP) -> None:
     mock_http.post(DEEPL_PRO_URL, reply_with("Так."))
 
     async with mock_http.client() as client:
-        assert await DeepLTranslator(client, "pro-key").to_ukrainian("Yes.") == "Так."
+        assert await DeepLTranslator(client, "pro-key").translate("Yes.", "uk") == "Так."
 
 
 @pytest.mark.parametrize("status", [403, 429, 456, 500])
@@ -89,7 +99,7 @@ async def test_a_failed_call_raises_and_is_never_retried(mock_http: MockHTTP, st
 
     async with mock_http.client() as client:
         with pytest.raises(TranslationError, match=str(status)):
-            await DeepLTranslator(client, KEY).to_ukrainian("Hello.")
+            await DeepLTranslator(client, KEY).translate("Hello.", "uk")
 
     assert len(route.calls) == 1
 
@@ -100,9 +110,9 @@ async def test_a_network_error_or_an_odd_response_raises_translation_error(mock_
     async with mock_http.client() as client:
         translator = DeepLTranslator(client, KEY)
         with pytest.raises(TranslationError, match="ReadTimeout"):
-            await translator.to_ukrainian("Hello.")
+            await translator.translate("Hello.", "uk")
         with pytest.raises(TranslationError, match="unexpected"):
-            await translator.to_ukrainian("Hello.")
+            await translator.translate("Hello.", "uk")
 
 
 async def test_the_key_never_appears_in_an_error(mock_http: MockHTTP) -> None:
@@ -110,7 +120,7 @@ async def test_the_key_never_appears_in_an_error(mock_http: MockHTTP) -> None:
 
     async with mock_http.client() as client:
         with pytest.raises(TranslationError) as raised:
-            await DeepLTranslator(client, KEY).to_ukrainian("Hello.")
+            await DeepLTranslator(client, KEY).translate("Hello.", "uk")
 
     assert KEY not in str(raised.value)
 
@@ -126,7 +136,7 @@ async def test_the_key_can_come_from_the_env_file(
     async with mock_http.client() as client:
         translator = translator_from_env(client, env_file)
         assert translator is not None
-        await translator.to_ukrainian("Yes.")
+        await translator.translate("Yes.", "uk")
 
     assert route.calls[0].headers["authorization"] == "DeepL-Auth-Key from-file:fx"
 
@@ -143,7 +153,7 @@ async def test_the_environment_wins_over_the_env_file_and_the_file_leaks_nothing
     async with mock_http.client() as client:
         translator = translator_from_env(client, env_file)
         assert translator is not None
-        await translator.to_ukrainian("Yes.")
+        await translator.translate("Yes.", "uk")
 
     assert route.calls[0].headers["authorization"] == "DeepL-Auth-Key from-env:fx"
     assert "OTHER" not in os.environ

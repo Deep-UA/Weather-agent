@@ -1,8 +1,8 @@
-"""Translate the agent's English reply for users who ask in Ukrainian.
+"""Translate the agent's English reply for users who ask in Ukrainian or Polish.
 
-Small local models write poor Ukrainian (they invent words), so for such questions the agent answers in English
-and a machine-translation service turns the reply into Ukrainian. Only Ukrainian is handled: it is the language
-the translation was tried on. A question in any other language is answered by the agent itself, as before.
+Small local models write poor Ukrainian and Polish (they invent words), so for such questions the agent answers in
+English and a machine-translation service turns the reply into the user's language. Which language is
+`weather_agent.agent.translation_target`; a question in any other language is answered by the agent itself.
 
 Translation is best effort. A failed call, or a translation that loses a number, falls back to the English reply.
 """
@@ -15,9 +15,12 @@ from typing import Protocol
 import httpx2
 from dotenv import dotenv_values
 
+from weather_agent.agent import TranslatedLanguage
+
 DEEPL_FREE_URL = "https://api-free.deepl.com/v2/translate"
 DEEPL_PRO_URL = "https://api.deepl.com/v2/translate"
 TIMEOUT_SECONDS = 5.0
+DEEPL_TARGETS: dict[TranslatedLanguage, str] = {"uk": "UK", "pl": "PL"}
 
 ISO_DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 DIGITS = re.compile(r"\d+")
@@ -28,14 +31,14 @@ class TranslationError(Exception):
 
 
 class Translator(Protocol):
-    async def to_ukrainian(self, text: str) -> str: ...
+    async def translate(self, text: str, target: TranslatedLanguage) -> str: ...
 
 
 def numbers_preserved(source: str, translated: str) -> bool:
     """Every number of the English text is still in the translation.
 
-    Dates are left out of the source: DeepL rewrites "2025-03-14" as "14 березня 2025 року". Digit groups are
-    compared, so "2.3" and "2,3", or "25,000" and "25 000", count as the same.
+    Dates are left out of the source: DeepL rewrites "2025-03-14" as "14 березня 2025 року" or "14 marca 2025".
+    Digit groups are compared, so "2.3" and "2,3", or "25,000" and "25 000", count as the same.
     """
 
     def groups(text: str) -> set[str]:
@@ -52,11 +55,11 @@ class DeepLTranslator:
         self._api_key = api_key
         self._url = DEEPL_FREE_URL if api_key.endswith(":fx") else DEEPL_PRO_URL
 
-    async def to_ukrainian(self, text: str) -> str:
+    async def translate(self, text: str, target: TranslatedLanguage) -> str:
         try:
             response = await self._client.post(
                 self._url,
-                json={"text": [text], "source_lang": "EN", "target_lang": "UK"},
+                json={"text": [text], "source_lang": "EN", "target_lang": DEEPL_TARGETS[target]},
                 headers={"Authorization": f"DeepL-Auth-Key {self._api_key}"},
                 timeout=TIMEOUT_SECONDS,
             )
