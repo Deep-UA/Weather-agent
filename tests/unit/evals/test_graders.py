@@ -211,4 +211,6 @@ async def test_grounding_accepts_coordinates_from_the_place_search() -> None:
 
 
 async def test_grounding_still_rejects_coordinates_nobody_returned() -> None:
-    assert await verdicts_for("next_three_days", Variation(text="Kraków (latitude 51.24680): overcast.")) == {"grounded"}
+    assert await verdicts_for("next_three_days", Variation(text="Kraków (latitude 51.24680): overcast.")) == {
+        "grounded"
+    }
