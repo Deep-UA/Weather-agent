@@ -116,7 +116,9 @@ async def test_instructions_end_with_the_users_local_date() -> None:
 
     instructions = seen[0].instructions or ""
     assert INSTRUCTIONS.strip() in instructions
-    assert instructions.rstrip().endswith("The user's local date is Wednesday 2026-12-09 (timezone Asia/Tokyo).")
+    assert "The user's local date is Wednesday 2026-12-09 (timezone Asia/Tokyo). Calendar:" in instructions
+    assert "- Thursday 2026-12-10 (tomorrow)\n- Friday 2026-12-11 (the day after tomorrow)\n" in instructions
+    assert instructions.rstrip().endswith("- Wednesday 2026-12-16")
 
 
 @pytest.mark.parametrize(

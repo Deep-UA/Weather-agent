@@ -2,7 +2,8 @@
 
 Each grader returns a `Verdict`. They read the run's messages (the real tool calls and results), never
 what the model says about itself. Grounding v0 only asks that every number in an answer appears in a
-forecast the agent fetched; it doesn't check that the number belongs to the right day.
+tool result of the run (a forecast, or a place's coordinates quoted exactly from the search); it doesn't check
+that the number belongs to the right day.
 """
 
 import re
@@ -25,9 +26,13 @@ from weather_agent.agent import (
 )
 from weather_core.dates import local_today
 from weather_core.models import Forecast
+from weather_core.tools import LocationSearch
 
 FORECAST_TOOL = "weather_get_forecast"
+SEARCH_TOOL = "geo_search_location"
 COORDINATE_TOLERANCE = 0.05
+# A number with this many decimals that equals a searched place's coordinate is that coordinate.
+COORDINATE_DECIMALS = 3
 # Not weather values: where the forecast is for, and the code that stands for the condition.
 NOT_FACTS = frozenset({"latitude", "longitude", "weather_code", "population"})
 
@@ -62,6 +67,19 @@ def _successful_forecasts(messages: list[ModelMessage]) -> list[tuple[dict[str, 
         and part.tool_name == FORECAST_TOOL
         and part.retry is None
         and isinstance(part.content, Forecast)
+    ]
+
+
+def _place_searches(messages: list[ModelMessage]) -> list[LocationSearch]:
+    """Each place search that returned a result."""
+    return [
+        part.content
+        for message in messages
+        for part in message.parts
+        if isinstance(part, ToolReturnPart)
+        and part.tool_name == SEARCH_TOOL
+        and part.retry is None
+        and isinstance(part.content, LocationSearch)
     ]
 
 
@@ -129,6 +147,18 @@ def _numeric_leaves(node: object, key: str = "") -> list[float]:
     return []
 
 
+def coordinates(searches: list[LocationSearch]) -> set[float]:
+    """Every latitude and longitude a place search returned."""
+    places = [place for search in searches for place in [*search.candidates, *filter(None, [search.best_match])]]
+    return {value for place in places for value in (place.latitude, place.longitude)}
+
+
+def _is_coordinate(said: float, decimals: int, known: set[float]) -> bool:
+    """A coordinate quoted as the search gave it. Only with 3 or more decimals: "51.4 degrees" from a latitude
+    of 51.41 is a latitude passed off as a temperature, but "50.06143" is the place's own coordinate."""
+    return decimals >= COORDINATE_DECIMALS and any(abs(said - value) < 1e-9 for value in known)
+
+
 def given_numbers(forecasts: list[Forecast], question: str) -> list[float]:
     """Numbers the agent may legitimately say: the forecast's values, the dates and times in it, the user's own."""
     given = [number for number, _ in numbers_in(question)]
@@ -152,10 +182,12 @@ def grade_grounding(result: AgentResult, inputs: EvalInput) -> Verdict:
         return Verdict(True, "not an answer")
     forecasts = [forecast for _, forecast in _successful_forecasts(result.messages)]
     given = given_numbers(forecasts, inputs.question)
+    known_coordinates = coordinates(_place_searches(result.messages))
     ungrounded = [
         said
         for said, decimals in numbers_in(result.reply.text)
         if not any(_is_rounding_of(said, decimals, value) for value in given)
+        and not _is_coordinate(said, decimals, known_coordinates)
     ]
     if ungrounded:
         return Verdict(False, f"numbers not in any tool result: {ungrounded}")

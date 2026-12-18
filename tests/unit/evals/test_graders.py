@@ -202,3 +202,15 @@ async def test_content_passes_an_answer_that_needs_no_forecast() -> None:
     result = await run_scripted(inputs, spec, Variation(kind="answer", text="You're welcome!"))
 
     assert grade_content(result, spec).passed
+
+
+async def test_grounding_accepts_coordinates_from_the_place_search() -> None:
+    # granite4.2:8b on a real run: "Kraków (latitude 50.06143, longitude 19.93658)". Those come from the search.
+    text = "Kraków (latitude 50.06143, longitude 19.93658): overcast."
+    assert await verdicts_for("next_three_days", Variation(text=text)) == set()
+
+
+async def test_grounding_still_rejects_coordinates_nobody_returned() -> None:
+    assert await verdicts_for("next_three_days", Variation(text="Kraków (latitude 51.24680): overcast.")) == {
+        "grounded"
+    }
