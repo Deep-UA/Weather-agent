@@ -28,7 +28,7 @@ def _follow_up(question: str, spec: CaseSpec, *turns: str) -> tuple[EvalInput, C
 
 # An answer from an earlier turn. Its numbers are made up on purpose: they are in no forecast of this turn,
 # so an agent that repeats them instead of looking the weather up fails the grounding check.
-WARSAW_TOMORROW = "Tomorrow in Warszawa: overcast, from 1.3 °C to 5.8 °C."
+WARSAW_TOMORROW = "Tomorrow, Thursday 10 December, in Warszawa: overcast, from 1.3 °C to 5.8 °C."
 
 
 def _tags(*tags: str) -> frozenset[str]:

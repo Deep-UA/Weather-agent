@@ -8,7 +8,7 @@ import logging
 import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -60,11 +60,13 @@ How to work:
   inflected it: "Puławy" for "в Пулавах". If nothing matches, try one other spelling before asking.
 - If geo_search_location says the place is ambiguous, ask the user which one they mean (kind "clarify").
   Don't guess.
-- Work out the dates from the user's local date given below. Dates passed to weather_get_forecast are
-  local dates at the place.
+- Take the dates from the calendar given below; don't count days yourself. Dates passed to
+  weather_get_forecast are local dates at the place.
 - Ask weather_get_forecast for exactly the days the user asked about, no more: "tomorrow" is one day,
-  so start_date = end_date. "The day after" means the day after the one discussed before.
-- Every number in your answer must come from a tool result. Name the place you used.
+  so start_date = end_date. "The day after" means the day after the one discussed before: after a
+  question about tomorrow, it is the day after tomorrow.
+- Every number in your answer must come from a tool result. Name the place you used and the date of each
+  day you give, such as "Thursday 10 December". Don't put coordinates in the reply.
 - Write the reply in plain text without Markdown.
 
 Follow-up questions:
@@ -247,6 +249,21 @@ class Turn:
     text: str
 
 
+# Small models count days badly ("the day after" became tomorrow), so the prompt lists the coming week.
+CALENDAR_DAYS = 8
+DAY_NAMES = ("today", "tomorrow", "the day after tomorrow")
+
+
+def users_calendar(today: date, timezone: str) -> str:
+    """The user's local date and the next week, one day per line, for the end of the instructions."""
+    lines = [f"The user's local date is {today:%A %Y-%m-%d} (timezone {timezone}). Calendar:"]
+    for offset in range(CALENDAR_DAYS):
+        day = today + timedelta(days=offset)
+        label = f" ({DAY_NAMES[offset]})" if offset < len(DAY_NAMES) else ""
+        lines.append(f"- {day:%A %Y-%m-%d}{label}")
+    return "\n".join(lines)
+
+
 def history_messages(turns: Sequence[Turn]) -> list[ModelMessage]:
     """Earlier turns as plain-text messages for the model.
 
@@ -311,8 +328,7 @@ def build_agent(model: Model, profile: ModelProfile, *, guard_answers: bool = Tr
 
     @agent.instructions
     def users_date(ctx: RunContext[AgentDeps]) -> str:
-        today = local_today(ctx.deps.now, ctx.deps.timezone)
-        return f"The user's local date is {today:%A %Y-%m-%d} (timezone {ctx.deps.timezone})."
+        return users_calendar(local_today(ctx.deps.now, ctx.deps.timezone), ctx.deps.timezone)
 
     @agent.output_validator
     def answer_only_from_this_turns_forecast(ctx: RunContext[AgentDeps], reply: Reply) -> Reply:
